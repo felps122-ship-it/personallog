@@ -1,9 +1,5 @@
 <div align="center">
 
-<img width="110" src="apps/desktop-gpui/packaging/icons/stable/128x128@2x.png" alt="anarlog icon" />
-
-<h1>anarlog</h1>
-
 <p><b>Open-source, local-first AI meeting notes.</b></p>
 
 <p>
