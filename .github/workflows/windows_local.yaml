@@ -52,6 +52,16 @@ jobs:
           $report = (& $exe --print-package) | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0 -or $report.channel) { throw 'The local EXE must run without an upstream channel.' }
           $report | ConvertTo-Json
+          $schemaProbe = @'
+          import sqlite3, sys
+          try:
+              db = sqlite3.connect(sys.argv[1], timeout=1)
+              count = db.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('sessions','session_documents','local_transcript_variants')").fetchone()[0]
+              db.close()
+              sys.exit(0 if count == 3 else 1)
+          except sqlite3.Error:
+              sys.exit(1)
+          '@
           $profile = "$env:RUNNER_TEMP/personallog-startup-smoke"
           $process = Start-Process -FilePath $exe -ArgumentList @('--profile', $profile) -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP/personallog-stdout.log" -RedirectStandardError "$env:RUNNER_TEMP/personallog-stderr.log"
           try {
@@ -60,9 +70,12 @@ jobs:
               $process.Refresh()
               if ($process.HasExited) { throw "Desktop startup exited with code $($process.ExitCode)." }
               if ($process.MainWindowHandle -ne 0 -and (Test-Path "$profile/library.sqlite")) {
-                $opened = $true
-                Write-Output "Opened a native Windows window and initialized the local database."
-                break
+                python -c $schemaProbe "$profile/library.sqlite"
+                if ($LASTEXITCODE -eq 0) {
+                  $opened = $true
+                  Write-Output "Opened a native Windows window and migrated the local database, including transcript variants."
+                  break
+                }
               }
               Start-Sleep -Seconds 1
             }

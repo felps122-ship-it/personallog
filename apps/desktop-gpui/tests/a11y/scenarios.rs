@@ -331,12 +331,7 @@ fn every_page_names_its_controls() {
     }
     for page in [
         "app",
-        "account",
-        "billing",
-        "referrals",
         "insights",
-        "team",
-        "sync",
         "appearance",
         "notifications",
         "transcription",
@@ -345,7 +340,6 @@ fn every_page_names_its_controls() {
         "dictionary",
         "meetings",
         "imports",
-        "crm",
         "privacy",
         "permissions",
         "developers",
@@ -356,126 +350,42 @@ fn every_page_names_its_controls() {
 }
 
 #[test]
-fn onboarding_steps_have_headings_and_named_actions() {
-    use desktop_gpui::product::onboarding::{Access, OnDevice, OnboardingPreview, State, Step};
+fn local_onboarding_names_permissions_and_opens_without_an_account() {
+    use desktop_gpui::product::onboarding::{Access, OnboardingPreview, State, Step, steps};
 
     let app = Harness::start();
-    let preview = |step, state: State| {
+    for &step in steps(cfg!(target_os = "macos")) {
         app.app.update(|cx| {
             cx.set_global(OnboardingPreview {
                 step: Some(step),
-                state,
+                state: if step == Step::Permissions {
+                    State::default()
+                } else {
+                    State {
+                        microphone: Access::Authorized,
+                        system_audio: Access::Authorized,
+                        accessibility: Access::Authorized,
+                        ..State::default()
+                    }
+                },
             })
         });
-    };
-    let granted = State {
-        microphone: Access::Authorized,
-        system_audio: Access::Authorized,
-        accessibility: Access::Authorized,
-        enabled_calendars: 1,
-        skipped_login: true,
-        ..State::default()
-    };
-    // Like shipping, only macOS asks for permissions during onboarding.
-    if cfg!(target_os = "macos") {
-        preview(Step::Permissions, State::default());
         app.open(Route::Onboarding);
-        let tree = app.tree();
-        tree.find(Role::Heading, "Start with permissions");
-        assert!(
-            !tree.root().items(Role::Button).is_empty(),
-            "{}",
-            tree.outline()
-        );
-        assert_named(&tree, "permissions");
-    } else {
-        preview(Step::Login, granted.clone());
-        app.open(Route::Onboarding);
-    }
-    for step in [Step::Login, Step::Calendar, Step::Imports, Step::Final] {
-        preview(step, granted.clone());
-        app.settle();
         let tree = app.tree();
         assert_named(&tree, &format!("{step:?}"));
-        assert!(!tree.root().items(Role::Heading).is_empty(), "{step:?}");
-    }
-    app.tree().find(Role::Button, "Open Anarlog");
-    // Skipped calendar and import steps say so instead of claiming a connected calendar or imported history.
-    preview(
-        Step::Final,
-        State {
-            enabled_calendars: 0,
-            ..granted.clone()
-        },
-    );
-    app.settle();
-    let done = app.tree();
-    for claim in ["Calendar connected", "Meeting history imported"] {
+        if step == Step::Permissions {
+            tree.find(Role::Heading, "Start with permissions");
+        } else {
+            tree.find(Role::Heading, "Ready to go");
+            tree.find(Role::Button, "Open Anarlog");
+        }
         assert!(
-            done.try_find(Role::Heading, claim).is_none(),
-            "{}",
-            done.outline()
+            tree.root()
+                .items(Role::Button)
+                .into_iter()
+                .all(|button| { !button.label().to_lowercase().contains("sign in") })
         );
     }
-    let skipped = done
-        .root()
-        .items(Role::Heading)
-        .into_iter()
-        .filter(|heading| heading.label() == "Skipped")
-        .count();
-    assert_eq!(skipped, 3, "{}", done.outline());
-    preview(
-        Step::Final,
-        State {
-            imported: Some("Meetings imported".into()),
-            ..granted.clone()
-        },
-    );
-    app.settle();
-    let done = app.tree();
-    done.find(Role::Heading, "Calendar connected");
-    done.find(Role::Heading, "Meeting history imported");
-    // A freshly connected account's calendars start disabled; onboarding lists them to enable.
-    preview(
-        Step::Calendar,
-        State {
-            enabled_calendars: 0,
-            calendars: vec![desktop_gpui::workspace::calendar_sidebar::CalendarRow {
-                id: "work".into(),
-                name: "Work".into(),
-                enabled: false,
-                provider: "google".into(),
-                source: "ada@example.com".into(),
-                color: "".into(),
-                connection: "google-1".into(),
-            }],
-            google_connected: true,
-            ..granted
-        },
-    );
-    app.settle();
-    app.tree().find(Role::CheckBox, "Work");
-    // Where Apple Speech and Apple Intelligence run, the account step offers them instead of an
-    // account, and once chosen the step says so rather than "Skipped".
-    preview(
-        Step::Login,
-        State {
-            on_device: Some(OnDevice::Offered),
-            ..State::default()
-        },
-    );
-    app.settle();
-    app.tree().find(Role::Button, "Use on-device AI");
-    preview(
-        Step::Calendar,
-        State {
-            on_device: Some(OnDevice::Chosen),
-            skipped_login: true,
-            ..State::default()
-        },
-    );
-    app.settle();
-    app.tree().find(Role::Heading, "Using on-device AI");
 }
 
 #[test]
@@ -994,7 +904,7 @@ fn korean_localization_smoke_updates_settings_ui_menus_and_accesskit_language() 
     let main_language_group = tree.find(Role::Group, "기본 언어");
     let autostart_switch = tree.find(Role::Switch, "로그인 시 Anarlog 시작");
     let general_heading = tree.find(Role::Heading, "General");
-    let updates_switch = tree.find(Role::Switch, "Automatically install updates");
+    let tray_switch = tree.find(Role::Switch, "Show tray icon");
     let go_home = tree.find(Role::Button, "Go home");
     let nav = tree.find(Role::Navigation, "설정");
     assert_eq!(nav.effective_language(), Some("ko"));
@@ -1007,10 +917,6 @@ fn korean_localization_smoke_updates_settings_ui_menus_and_accesskit_language() 
         nav.find(Role::Button, "회의").effective_language(),
         Some("ko")
     );
-    assert_eq!(
-        nav.find(Role::Button, "친구 초대").effective_language(),
-        Some("ko")
-    );
     assert_eq!(region_heading.effective_language(), Some("ko"));
     assert_eq!(main_language_group.effective_language(), Some("ko"));
     assert_eq!(
@@ -1019,17 +925,8 @@ fn korean_localization_smoke_updates_settings_ui_menus_and_accesskit_language() 
     );
     assert_eq!(autostart_switch.effective_language(), Some("ko"));
     assert_eq!(general_heading.effective_language(), Some("en"));
-    assert_eq!(updates_switch.effective_language(), Some("en"));
+    assert_eq!(tray_switch.effective_language(), Some("en"));
     assert_eq!(go_home.effective_language(), Some("en"));
-
-    app.open(Route::Settings("referrals".into()));
-    let referrals_tree = app.tree();
-    assert_eq!(
-        referrals_tree
-            .find(Role::Heading, "친구 초대")
-            .effective_language(),
-        Some("ko")
-    );
 
     app.open(Route::Settings("notifications".into()));
     let notifications_tree = app.tree();
@@ -1308,86 +1205,6 @@ fn a11y_disabled_language_and_onboarding_localized_root() {
     assert_eq!(
         tree.find(Role::Heading, "Ready to go").effective_language(),
         Some("en")
-    );
-}
-
-#[test]
-fn disabled_cloud_api_switch_preserves_disabled_state_and_language() {
-    use desktop_gpui::{
-        i18n,
-        product::{
-            account::{Account, Claims, User},
-            local::developers_view::DevelopersView,
-        },
-        ui::theme::UiFonts,
-    };
-    use gpui::{AppContext as _, Bounds, WindowBounds, WindowOptions, accesskit, point, px, size};
-
-    let platform = crate::platform::A11yPlatform::new();
-    platform.dispatcher.allow_parking();
-    let app = gpui::Application::with_platform(platform.clone())
-        .with_assets(desktop_gpui::workspace::assets::Assets)
-        .run_embedded(|_| {});
-    app.update(|cx| {
-        UiFonts::init(cx);
-        cx.set_global(i18n::LocaleState::new("ko"));
-        cx.set_global(Account {
-            user: Some(User {
-                id: "user-pro".into(),
-                email: Some("pro@example.com".into()),
-                created_at: None,
-            }),
-            claims: Some(Claims {
-                entitlements: vec!["hyprnote_pro".into()],
-                ..Claims::default()
-            }),
-            ..Account::default()
-        });
-    });
-    let window = app.update(|cx| {
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                    point(px(0.), px(0.)),
-                    size(px(800.), px(600.)),
-                ))),
-                focus: false,
-                show: false,
-                ..Default::default()
-            },
-            |_, cx| {
-                let view = cx.new(DevelopersView::new);
-                cx.new(|cx| i18n::LocalizedRoot::new(view, cx))
-            },
-        )
-        .unwrap()
-    });
-    let handle: gpui::AnyWindowHandle = window.into();
-    for _ in 0..2 {
-        app.update(|cx| {
-            cx.update_window(handle, |_, window, cx| window.draw(cx).clear(cx))
-                .unwrap()
-        });
-        platform.dispatcher.run_until_parked();
-    }
-    let tree = {
-        let state = platform.window(handle);
-        let state = state.borrow();
-        crate::tree::Tree::new(state.tree.as_ref().expect("an accessibility tree update"))
-    };
-
-    let expected = app.update(|cx| i18n::t_resolved("Enable Cloud API & Connectors", cx));
-    let switch = tree.find(Role::Switch, expected.text);
-    assert!(
-        switch.raw().is_disabled(),
-        "pending Cloud API switch must preserve AccessKit disabled state:\n{}",
-        tree.outline()
-    );
-    assert_eq!(switch.raw().language(), Some(expected.locale));
-    assert_eq!(switch.effective_language(), Some(expected.locale));
-    assert_eq!(
-        switch.raw().text_direction(),
-        Some(accesskit::TextDirection::LeftToRight)
     );
 }
 
