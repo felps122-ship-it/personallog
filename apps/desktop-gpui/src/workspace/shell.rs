@@ -1441,26 +1441,22 @@ impl WorkspaceView {
     }
 
     fn show_page(&mut self, page: LibraryPage, cx: &mut Context<Self>) {
-        if self
-            .page
-            .as_ref()
-            .is_some_and(|previous| {
-                            previous.offset == page.offset
-                                && previous.has_more == page.has_more
-                                && previous.items.len() == page.items.len()
-                                && previous.items.iter().zip(page.items.iter()).all(|(a, b)| {
-                                    a.id == b.id
-                                        && a.title == b.title
-                                        && a.created_at == b.created_at
-                                        && a.folder_path == b.folder_path
-                                        && a.tag_line == b.tag_line
-                                        && a.event_start == b.event_start
-                                        && a.event_end == b.event_end
-                                        && a.has_event == b.has_event
-                                        && a.has_content == b.has_content
-                                })
-                        })
-        {
+        if self.page.as_ref().is_some_and(|previous| {
+            previous.offset == page.offset
+                && previous.has_more == page.has_more
+                && previous.items.len() == page.items.len()
+                && previous.items.iter().zip(page.items.iter()).all(|(a, b)| {
+                    a.id == b.id
+                        && a.title == b.title
+                        && a.created_at == b.created_at
+                        && a.folder_path == b.folder_path
+                        && a.tag_line == b.tag_line
+                        && a.event_start == b.event_start
+                        && a.event_end == b.event_end
+                        && a.has_event == b.has_event
+                        && a.has_content == b.has_content
+                })
+        }) {
             return;
         }
         let page = Arc::new(page);
