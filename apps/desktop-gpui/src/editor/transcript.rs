@@ -79,6 +79,7 @@ pub struct TranscriptView {
     edit_mode: bool,
     /// Held true while pausing writers or closing the note window.
     read_only: bool,
+    variant: bool,
     editors: HashMap<String, SegmentEditor>,
     /// Confirmed splits that own a segment's draft until the RPC finishes and the watch
     /// snapshot reflects the committed revision.
@@ -295,10 +296,18 @@ fn editor_watch_state(
 
 impl TranscriptView {
     pub fn new(runtime: RuntimeHandle, session: SessionId, cx: &mut Context<Self>) -> Self {
+        Self::for_variant(runtime, session, None, cx)
+    }
+
+    pub fn for_variant(
+        runtime: RuntimeHandle,
+        session: SessionId,
+        variant: Option<Arc<str>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         // Humans named by speaker hints, session participants, and the local "This is me"
         // contact label their segments, updating live when Contacts or settings change.
-        let reply = runtime.watch_query(
-            "SELECT 'transcript' AS row_kind, t.id, t.started_at_ms, t.created_at, t.content_revision, t.words_json, t.speaker_hints_json, t.source,
+        let query = "SELECT 'transcript' AS row_kind, t.id, t.started_at_ms, t.created_at, t.content_revision, t.words_json, t.speaker_hints_json, t.source,
                t.metadata_json AS transcript_metadata_json,
                NULL AS session_metadata_json,
                NULL AS self_human_setting,
@@ -331,10 +340,22 @@ impl TranscriptView {
                 )) AS humans,
                (SELECT json_group_array(p.human_id) FROM session_participants p
                 WHERE p.session_id = ? AND p.deleted_at IS NULL AND p.human_id <> '' AND p.source <> 'excluded') AS participant_human_ids
-             ORDER BY row_kind DESC, started_at_ms, created_at, id"
-                .into(),
-            vec![json!(session), json!(session), json!(session), json!(session)],
-        );
+             ORDER BY row_kind DESC, started_at_ms, created_at, id";
+        let query = if variant.is_some() {
+            query.replace("FROM transcripts t", "FROM (SELECT *, 'batch' AS source, '{}' AS metadata_json FROM local_transcript_variants WHERE id = ?) t")
+        } else {
+            query.to_owned()
+        };
+        let mut params = vec![
+            json!(session),
+            json!(session),
+            json!(session),
+            json!(session),
+        ];
+        if let Some(id) = &variant {
+            params.insert(0, json!(id));
+        }
+        let reply = runtime.watch_query(query, params);
         let watch = cx.spawn(async move |this, cx| {
             let mut watch = match async { reply?.receive().await }.await {
                 Ok(watch) => watch,
@@ -409,12 +430,13 @@ impl TranscriptView {
             loaded: false,
             audio: None,
             error: None,
-            live,
+            live: if variant.is_some() { None } else { live },
             scroll: BottomAnchor::new(false),
             was_live: false,
             user_scrolled_away: false,
             edit_mode: false,
-            read_only: false,
+            read_only: variant.is_some(),
+            variant: variant.is_some(),
             editors: HashMap::new(),
             pending_splits: HashMap::new(),
             hovered: None,
@@ -597,6 +619,9 @@ impl TranscriptView {
     /// Leaving edit mode saves every changed segment, as shipping's blur does. Edits that are
     /// not saved yet keep their editors, so a failed save is still there to retry.
     pub fn set_edit_mode(&mut self, edit_mode: bool, cx: &mut Context<Self>) {
+        if self.variant && edit_mode {
+            return;
+        }
         if self.edit_mode == edit_mode {
             return;
         }
@@ -1999,6 +2024,9 @@ impl TranscriptView {
     }
 
     fn change_selected_speaker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
         let rows = self.rows(cx);
         let selected: Vec<&Row> = rows
             .iter()
@@ -2045,6 +2073,9 @@ impl TranscriptView {
 
     /// Shipping's `handleDeleteSelection`: the selected words lose their text.
     fn delete_selected(&mut self, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
         let rows = self.rows(cx);
         let selected: Vec<&Row> = rows
             .iter()
@@ -2503,7 +2534,11 @@ impl Render for TranscriptView {
                 .editors
                 .values()
                 .any(|editor| editor.source_conflict.is_none() && editor.unsaved(cx));
-        let job = self.uploads.read(cx).job(&self.session).cloned();
+        let job = if self.variant {
+            None
+        } else {
+            self.uploads.read(cx).job(&self.session).cloned()
+        };
         let screen = screen(
             job.as_ref(),
             live.as_ref(),
@@ -3527,6 +3562,9 @@ impl TranscriptView {
             .iter()
             .any(|segment| !segment.words.is_empty());
         let mut items = vec![(TabAction::Copy, "Copy", !has_words)];
+        if self.variant {
+            return items;
+        }
         if inactive {
             items.push((TabAction::ResumeListening, "Resume listening", false));
         }

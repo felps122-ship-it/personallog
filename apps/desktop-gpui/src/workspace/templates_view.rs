@@ -24,10 +24,7 @@ use crate::{
     product::{
         account,
         cloud::resources::ResourceKind,
-        sharing::{
-            resource_dialog::{ResourceDialogEvent, ResourceShareDialog},
-            shared_library::SharedLibrary,
-        },
+        sharing::{resource_dialog::ResourceShareDialog, shared_library::SharedLibrary},
     },
     ui::{
         input::{InputEvent, TextInput},
@@ -233,33 +230,6 @@ impl TemplatesView {
         self.message.clear();
         self.library = Arc::new(library);
         self.sync_form(cx);
-    }
-
-    /// Shipping's `ResourceShareButton` dialog for the selected template.
-    fn share(&mut self, cx: &mut Context<Self>) {
-        let (source, title): (Arc<str>, Arc<str>) = match self.current() {
-            Selection::Mine(id) => {
-                let title = self
-                    .template(&id)
-                    .map(|template| template.title.trim().to_owned())
-                    .filter(|title| !title.is_empty())
-                    .unwrap_or_else(|| crate::i18n::t("Untitled template", cx).into());
-                (id.clone(), title.into())
-            }
-            Selection::Auto => ("auto".into(), "Auto".into()),
-        };
-        let runtime = self.runtime.clone();
-        let dialog = cx
-            .new(|cx| ResourceShareDialog::new(runtime, ResourceKind::Template, source, title, cx));
-        let subscription = cx.subscribe(&dialog, |this, _, event, cx| {
-            this.sharing = None;
-            if let ResourceDialogEvent::Navigate(route) = event {
-                cx.emit(TemplatesEvent::Navigate(route.clone()));
-            }
-            cx.notify();
-        });
-        self.sharing = Some((dialog, subscription));
-        cx.notify();
     }
 
     fn current(&self) -> Selection {
@@ -1226,11 +1196,6 @@ impl TemplatesView {
                         div()
                             .flex()
                             .items_center()
-                            .child(list::share_button("template-share", colors, cx).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.share(cx);
-                                }),
-                            ))
                             .child(
                                 Self::header_button(
                                     "template-default",

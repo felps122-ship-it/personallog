@@ -729,6 +729,32 @@ pub async fn transcribe(
     warn: Warn,
     cancellation: CancellationToken,
 ) -> Result<()> {
+    transcribe_target(
+        runtime,
+        session,
+        audio,
+        transcriber,
+        progress,
+        warn,
+        cancellation,
+        None,
+    )
+    .await
+}
+
+/// A variant is saved only after a successful, nonempty provider response. The primary
+/// transcript and other variants remain intact on failure or cancellation.
+#[allow(clippy::too_many_arguments)]
+async fn transcribe_target(
+    runtime: &RuntimeHandle,
+    session: SessionId,
+    audio: PathBuf,
+    transcriber: Transcriber,
+    progress: Progress,
+    warn: Warn,
+    cancellation: CancellationToken,
+    variant: Option<(String, String)>,
+) -> Result<()> {
     let started_at = chrono::Utc::now();
     let requested = std::time::Instant::now();
     let latency_ms = || json!(requested.elapsed().as_millis() as u64);
@@ -772,6 +798,16 @@ pub async fn transcribe(
     }
     let saved = match runtime
         .submit(move |services| async move {
+            if let Some((id, title)) = variant {
+                let words = anlg_transcript::serialize_batch_transcript_words(&words).map_err(failure)?;
+                let hints = anlg_transcript::serialize_batch_transcript_hints(&hints).map_err(failure)?;
+                let now = chrono::Utc::now().to_rfc3339();
+                let changed = sqlx::query("INSERT INTO local_transcript_variants (id, session_id, title, provider, model, words_json, speaker_hints_json, started_at_ms, created_at, updated_at) SELECT ?, s.id, ?, ?, ?, ?, ?, 0, ?, ? FROM sessions s WHERE s.id = ? AND s.deleted_at IS NULL AND (s.locked = 0 OR s.id IN (SELECT value FROM json_each(?))) ON CONFLICT(id) DO UPDATE SET words_json=excluded.words_json, speaker_hints_json=excluded.speaker_hints_json, provider=excluded.provider, model=excluded.model, content_revision=local_transcript_variants.content_revision+1, updated_at=excluded.updated_at WHERE local_transcript_variants.session_id=excluded.session_id AND local_transcript_variants.deleted_at IS NULL")
+                    .bind(id).bind(title).bind(output.provider).bind(output.model).bind(words).bind(hints).bind(&now).bind(&now).bind(session.0.as_ref()).bind(super::access::param().as_str().unwrap_or("[]"))
+                    .execute(services.db.pool()).await.map_err(failure)?.rows_affected();
+                if changed != 1 { return Err(failure("The note is locked or no longer exists")); }
+                return Ok(true);
+            }
             save_whole_session(
                 services.db.pool(),
                 session,
@@ -1305,6 +1341,7 @@ struct Run {
     cancellation: CancellationToken,
     /// Shipping toasts a failed re-transcription; a failed upload only shows in the transcript.
     retranscribe: bool,
+    summarize: bool,
 }
 
 /// Every session's upload, transcription and deletion state, shared by the note's transcript,
@@ -1540,6 +1577,16 @@ impl Uploads {
         session: SessionId,
         cx: &mut Context<Self>,
     ) {
+        self.retranscribe_variant(runtime, session, None, cx);
+    }
+
+    pub fn retranscribe_variant(
+        &mut self,
+        runtime: &RuntimeHandle,
+        session: SessionId,
+        variant: Option<(String, String)>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(services) = cx.try_global::<MeetingServices>() else {
             return;
         };
@@ -1558,20 +1605,48 @@ impl Uploads {
                     );
                     return;
                 };
+                if this.running(&session) || this.deleting(&session) {
+                    return;
+                }
+                let alternative = variant.is_some();
                 this.start(
                     &runtime,
-                    session,
+                    session.clone(),
                     Phase::Transcribing,
                     true,
                     cx,
                     move |host, session, updates, cancellation| {
                         Box::pin(async move {
                             let _lease = host.activities.acquire(session.clone())?;
-                            transcribe_and_retain(&host, session, audio, updates, cancellation)
+                            if let Some(variant) = variant {
+                                let (progress, warnings) = (updates.clone(), updates.clone());
+                                transcribe_target(
+                                    &host.runtime,
+                                    session,
+                                    audio,
+                                    host.transcriber.clone(),
+                                    Arc::new(move |percentage| {
+                                        let _ =
+                                            progress.unbounded_send(Update::Progress(percentage));
+                                    }),
+                                    Arc::new(move |description| {
+                                        let _ =
+                                            warnings.unbounded_send(Update::Warning(description));
+                                    }),
+                                    cancellation,
+                                    Some(variant),
+                                )
                                 .await
+                            } else {
+                                transcribe_and_retain(&host, session, audio, updates, cancellation)
+                                    .await
+                            }
                         })
                     },
                 );
+                if alternative && let Some(run) = this.runs.get_mut(&session) {
+                    run.summarize = false;
+                }
             });
         })
         .detach();
@@ -1614,6 +1689,7 @@ impl Uploads {
                 id,
                 cancellation: cancellation.clone(),
                 retranscribe,
+                summarize: true,
             },
         );
         self.jobs.insert(
@@ -1681,14 +1757,16 @@ impl Uploads {
         if !self.current(session, id) {
             return;
         }
-        let retranscribe = self
-            .runs
-            .remove(session)
-            .is_some_and(|run| run.retranscribe);
+        let run = self.runs.remove(session);
+        let retranscribe = run.as_ref().is_some_and(|run| run.retranscribe);
+        let summarize = run.as_ref().is_some_and(|run| run.summarize);
         match result {
             Ok(()) => {
                 self.jobs.remove(session);
-                self.transcribed(session.clone(), true, cx);
+                if summarize {
+                    self.transcribed(session.clone(), true, cx);
+                }
+                cx.notify();
             }
             Err(ServiceError::Cancelled) => {
                 self.jobs.remove(session);
@@ -2120,6 +2198,74 @@ mod tests {
 
     fn quiet() -> Progress {
         Arc::new(|_| {})
+    }
+
+    #[tokio::test]
+    async fn named_transcripts_survive_replacement_and_failed_runs_without_changing_the_primary() {
+        let fixture = Fixture::new().await;
+        let audio = fixture.wav();
+        transcribe(
+            &fixture.runtime,
+            fixture.session.clone(),
+            audio.clone(),
+            fake(&["Primary", "words"]),
+            quiet(),
+            Arc::new(|_| {}),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let primary = fixture
+            .rows("SELECT words_json FROM transcripts WHERE session_id = ? AND deleted_at IS NULL")
+            .await;
+        for (id, title, text) in [
+            ("a", "English", "First"),
+            ("b", "中文", "Second"),
+            ("a", "English", "Revised"),
+        ] {
+            transcribe_target(
+                &fixture.runtime,
+                fixture.session.clone(),
+                audio.clone(),
+                fake(&[text]),
+                quiet(),
+                Arc::new(|_| {}),
+                CancellationToken::new(),
+                Some((id.into(), title.into())),
+            )
+            .await
+            .unwrap();
+        }
+        let saved = fixture.rows("SELECT id, title, words_json FROM local_transcript_variants WHERE session_id = ? ORDER BY id").await;
+        assert_eq!(saved.len(), 2);
+        assert_eq!(saved[0]["title"], "English");
+        assert!(saved[0]["words_json"].as_str().unwrap().contains("Revised"));
+        assert_eq!(saved[1]["title"], "中文");
+        assert!(
+            transcribe_target(
+                &fixture.runtime,
+                fixture.session.clone(),
+                audio.clone(),
+                fake(&[]),
+                quiet(),
+                Arc::new(|_| {}),
+                CancellationToken::new(),
+                Some(("a".into(), "English".into()))
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(saved, fixture.rows("SELECT id, title, words_json FROM local_transcript_variants WHERE session_id = ? ORDER BY id").await);
+        assert_eq!(
+            primary,
+            fixture
+                .rows(
+                    "SELECT words_json FROM transcripts WHERE session_id = ? AND deleted_at IS NULL"
+                )
+                .await
+        );
+        assert!(audio.is_file());
+        fixture.runtime.shutdown().await.unwrap();
     }
 
     #[tokio::test]

@@ -21,10 +21,7 @@ use crate::ui::a11y::Accessible;
 use crate::{
     product::{
         cloud::resources::ResourceKind,
-        sharing::{
-            resource_dialog::{ResourceDialogEvent, ResourceShareDialog},
-            shared_library::SharedLibrary,
-        },
+        sharing::{resource_dialog::ResourceShareDialog, shared_library::SharedLibrary},
     },
     ui::{
         input::{InputEvent, TextInput},
@@ -133,26 +130,6 @@ impl FoldersView {
             _subscriptions: vec![subscription],
             _locale_subscription: locale_subscription,
         }
-    }
-
-    /// Shipping's `ResourceShareButton` dialog for the selected folder.
-    fn share(&mut self, cx: &mut Context<Self>) {
-        let Some(path) = self.editor.as_ref().map(|editor| editor.path.clone()) else {
-            return;
-        };
-        let title = folders::display_name(&path).into();
-        let runtime = self.runtime.clone();
-        let dialog =
-            cx.new(|cx| ResourceShareDialog::new(runtime, ResourceKind::Folder, path, title, cx));
-        let subscription = cx.subscribe(&dialog, |this, _, event, cx| {
-            this.sharing = None;
-            if let ResourceDialogEvent::Navigate(route) = event {
-                cx.emit(FoldersEvent::Navigate(route.clone()));
-            }
-            cx.notify();
-        });
-        self.sharing = Some((dialog, subscription));
-        cx.notify();
     }
 
     pub fn set_signed_in(&mut self, signed_in: bool, cx: &mut Context<Self>) {
@@ -771,49 +748,40 @@ impl FoldersView {
                             ),
                     )
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(2.))
-                            .child(list::share_button("folder-share", colors, cx).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.share(cx);
-                                }),
-                            ))
-                            .child(
-                                ghost_icon_button("folder-actions", "MoreHorizontalIcon", colors)
-                                    .when(self.actions_open, |button| button.bg(colors.muted))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        if !this.busy {
-                                            this.actions_open = !this.actions_open;
-                                            cx.notify();
-                                        }
-                                    }))
-                                    .when(self.actions_open, |button| {
-                                        button.child(dropdown(
-                                            Anchor::TopRight,
-                                            floating_menu(128., colors).child(
-                                                floating_menu_body(colors).child(
-                                                    menu_item(
-                                                        "delete-folder",
-                                                        crate::i18n::t("Delete", cx),
-                                                        true,
-                                                        false,
-                                                        window,
-                                                        colors,
-                                                    )
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        this.actions_open = false;
-                                                        this.dialog =
-                                                            Some(Dialog::Delete(path.clone()));
-                                                        cx.notify();
-                                                    })),
-                                                ),
+                        div().flex().items_center().gap(px(2.)).child(
+                            ghost_icon_button("folder-actions", "MoreHorizontalIcon", colors)
+                                .when(self.actions_open, |button| button.bg(colors.muted))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if !this.busy {
+                                        this.actions_open = !this.actions_open;
+                                        cx.notify();
+                                    }
+                                }))
+                                .when(self.actions_open, |button| {
+                                    button.child(dropdown(
+                                        Anchor::TopRight,
+                                        floating_menu(128., colors).child(
+                                            floating_menu_body(colors).child(
+                                                menu_item(
+                                                    "delete-folder",
+                                                    crate::i18n::t("Delete", cx),
+                                                    true,
+                                                    false,
+                                                    window,
+                                                    colors,
+                                                )
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.actions_open = false;
+                                                    this.dialog =
+                                                        Some(Dialog::Delete(path.clone()));
+                                                    cx.notify();
+                                                })),
                                             ),
-                                            cx,
-                                        ))
-                                    }),
-                            ),
+                                        ),
+                                        cx,
+                                    ))
+                                }),
+                        ),
                     ),
             )
             .child(

@@ -1,5 +1,28 @@
 # Native GPUI preview (ANLG-320)
 
+## Local edition
+
+The desktop runs without an Anarlog account. Account, billing, referrals, teams,
+cloud sync, resource sharing and Cloud API upload controls are removed. Native
+startup does not restore cloud credentials or initialize analytics/crash reporting.
+Existing local libraries remain compatible; data is not deleted during this change.
+
+In a note's **More → Re-transcribe** menu, replace the selected transcript (the
+primary transcript when a memo/summary is selected), or enter a name and add an
+independent transcript tab from the same retained audio. Additional result tabs
+support reading, copying, searching and audio playback; text editing remains on
+the primary transcript. Failed runs retain saved results. Additional runs do not
+replace the primary transcript or regenerate its summaries.
+
+**More → Switch AI model** selects a configured provider and model for subsequent
+AI requests. API keys and connections are managed in Settings. Dictation and the
+dictionary are available without a subscription; microphone, accessibility and
+platform requirements still apply.
+
+All note storage is local. Choosing a remote STT/LLM provider still sends the
+requested audio/text to that provider. Choose on-device engines or a local model
+endpoint to keep inference on this machine as well.
+
 This is an opt-in, standalone native package. The existing desktop app remains the
 shipping application and the behavior reference. The implementation comes from PR
 #7720 (`2fc8da4537`), ported to current `main` and to the pinned upstream GPUI
@@ -29,12 +52,9 @@ shipping data through `crates/desktop-identity` (`src/launch.rs`). Unset builds,
 and a build kind that would resolve different folders than the shipping channel
 refuses to start (stable and nightly need release, dev needs debug). A channel
 run opens shipping's `app.db` in place, keeps notes, recordings and attachments in
-shipping's data folder (see "Storage folder and takeover marker" below), and reads the channel's secure store under shipping's
-service and account names (E2EE keys and provider keys, chunked like shipping).
-It keeps the sign-in in shipping's session store (`auth.json` on macOS, DPAPI on
-Windows, Secret Service with its fallbacks on Linux), which the bundled CLI shares,
-and its own pending sign-in and share links under `desktop-auth` and `share-links`
-in the channel's secure store; no sandbox name is used. Onboarding, pinned tabs,
+shipping's data folder (see "Storage folder and takeover marker" below), and reads provider keys from the channel's secure store under shipping's
+service and account names. The local edition does not restore cloud sessions.
+Onboarding, pinned tabs,
 recent notes, the last seen version, the tray toggle and dismissed notices are read
 and written in shipping's `store.json`. Channel builds haven't been through a signed
 rehearsal yet; don't ship one. Launch arguments the shipping app receives
@@ -49,9 +69,8 @@ loaded (`anlg_db_core::open_app_db`), so a database that ran sqlite-sync opens a
 migrates; slow migrations show their progress. A channel run waits up to a minute
 for the replaced app's launch and channel locks and applies its "Start fresh"
 marker; a sandbox refuses both at once. The canonical schema is prepared with
-`db-app`. CloudSync follows shipping's `cloud_sync_enabled` setting (on unless
-turned off) and also needs account sign-in and a recovery key; it advertises the
-`replica, accepted_replica` transports.
+`db-app`. The extension remains for database compatibility; the local edition does
+not start CloudSync transports, regardless of saved cloud settings.
 
 ### Storage folder and takeover marker
 
@@ -78,9 +97,9 @@ Shipping logs the marker at startup and tags crash reports `gpui_takeover`; it c
 other behavior.
 
 The integrated preview mounts the native workspace, TipTap JSON editor,
-transcript/audio pane, and concrete cloud/local product services. The editor
+transcript/audio pane, and local product services. The editor
 autosaves through a background journal; save conflicts retain drafts. The note
-header opens transcript/audio, share, and export surfaces; a note can also open in its
+header opens transcript/audio and export surfaces; a note can also open in its
 own standalone window with its own editor and save journal. Recording, recovery and
 AI use the selected provider, secure credentials and running local models.
 Missing configuration produces an error; credentials are never fabricated. Errors,
@@ -91,8 +110,6 @@ and a masked API-key input. Keys save separately to the system keyring; provider
 choices use an atomic CAS transaction. Local models are selected by starting
 them through the model manager.
 
-Cloud sign-in requires `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` at build
-or runtime. `VITE_API_URL` and `VITE_WEB_APP_URL` can select another deployment.
 A sandbox profile keeps its own keyring namespace. Models are stored under the
 isolated profile.
 

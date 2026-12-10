@@ -22,10 +22,7 @@ use crate::{
     product::{
         account,
         cloud::resources::ResourceKind,
-        sharing::{
-            resource_dialog::{ResourceDialogEvent, ResourceShareDialog},
-            shared_library::SharedLibrary,
-        },
+        sharing::{resource_dialog::ResourceShareDialog, shared_library::SharedLibrary},
     },
     ui::{
         input::{InputEvent, TextInput},
@@ -181,22 +178,6 @@ impl AutomationsView {
             focus: cx.focus_handle(),
             _subscriptions: vec![subscription, locale_subscription],
         }
-    }
-
-    /// Shipping's `ResourceShareButton` dialog for the selected workflow.
-    fn share(&mut self, id: Arc<str>, title: Arc<str>, cx: &mut Context<Self>) {
-        let runtime = self.runtime.clone();
-        let dialog =
-            cx.new(|cx| ResourceShareDialog::new(runtime, ResourceKind::Automation, id, title, cx));
-        let subscription = cx.subscribe(&dialog, |this, _, event, cx| {
-            this.sharing = None;
-            if let ResourceDialogEvent::Navigate(route) = event {
-                cx.emit(AutomationsEvent::Navigate(route.clone()));
-            }
-            cx.notify();
-        });
-        self.sharing = Some((dialog, subscription));
-        cx.notify();
     }
 
     pub fn set_client(&mut self, client: Option<AutomationClient>, cx: &mut Context<Self>) {
@@ -1365,15 +1346,6 @@ impl AutomationsView {
             .flex()
             .items_center()
             .gap_2()
-            .child(
-                list::share_button("automation-share", colors, cx).on_click({
-                    let (id, title): (Arc<str>, Arc<str>) = (
-                        workflow.id.clone(),
-                        workflow.localized_display_title(cx).into(),
-                    );
-                    cx.listener(move |this, _, _, cx| this.share(id.clone(), title.clone(), cx))
-                }),
-            )
             .child(if enabled {
                 button(
                     "automation-disable",

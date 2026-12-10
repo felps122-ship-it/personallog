@@ -699,6 +699,7 @@ fn subscription_description(provider_id: &str) -> &'static str {
 }
 
 pub struct ProviderView {
+    quick: bool,
     services: ProviderServices,
     kind: ProviderKind,
     snapshot: Option<Snapshot>,
@@ -752,6 +753,15 @@ impl Drop for ProviderView {
         {
             active.cancel.cancel();
         }
+    }
+}
+
+impl ProviderView {
+    pub fn quick(services: ProviderServices, cx: &mut Context<Self>) -> Self {
+        let mut view = Self::new(services, cx);
+        view.quick = true;
+        view.select_kind(ProviderKind::Llm, cx);
+        view
     }
 }
 
@@ -834,6 +844,7 @@ impl ProviderView {
             cx.notify();
         }));
         let mut view = Self {
+            quick: false,
             services,
             kind: ProviderKind::Stt,
             snapshot: None,
@@ -1189,8 +1200,8 @@ impl ProviderView {
     fn configured(&self, provider: &str) -> bool {
         self.snapshot.as_ref().is_some_and(|snapshot| {
             snapshot
-                .values
-                .contains_key(&format!("ai_provider:{}:{provider}", self.kind.key()))
+                .provider_config_value(self.kind, provider)
+                .is_some()
         })
     }
 
@@ -3621,6 +3632,7 @@ impl ProviderView {
                 .children(
                     catalog(self.kind)
                         .iter()
+                        .filter(|info| !self.quick || self.configured(info.id) || info.built_in)
                         .filter(|info| {
                             !folded(self.kind, info.id)
                                 || self.subscription_visible_in_menu(info.id, &current)
@@ -4379,6 +4391,13 @@ impl Render for ProviderView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = theme(window);
         let provider = self.provider();
+        if self.quick {
+            return div().flex().flex_col().gap_3().p_3()
+                .child(controls::description("Choose a configured provider and model. This changes the default for future AI requests; running requests keep their model.", &colors))
+                .child(self.provider_menu(&colors, cx))
+                .child(self.model_select(&provider, &colors, window, cx))
+                .when(!self.status.is_empty(), |view| view.child(controls::description(self.status.clone(), &colors)));
+        }
         let provider_info = catalog(self.kind).iter().find(|info| info.id == provider);
         let provider_name = provider_info
             .map(|info| SharedString::from(info.name))
@@ -8822,6 +8841,10 @@ mod tests {
 
         // Change the model on the legacy-only subscription provider and save.
         fixture.view.update(cx, |view, cx| {
+            assert!(
+                view.configured("chatgpt"),
+                "legacy provider must remain available in the quick model menu"
+            );
             view.model
                 .update(cx, |input, cx| input.set_text("gpt-5.2".into(), cx));
             view.dirty_choice = true;

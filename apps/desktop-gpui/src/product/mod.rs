@@ -15,7 +15,6 @@ mod pages;
 mod preferences_view;
 pub(crate) use preferences_view::GENERAL_SETTINGS_KEYS;
 pub mod processing;
-mod profile;
 pub(crate) mod provider_catalog;
 mod provider_models;
 pub(crate) mod providers;
@@ -58,7 +57,6 @@ pub struct PlanRequired;
 pub struct OpenSettingsPage(pub &'static str);
 
 type ProNotice = (u64, crate::workspace::resource_list::WarningToast);
-type ReferralState = Result<cloud::Referrals, String>;
 
 pub struct ProductPane {
     pub context: LaneContext,
@@ -72,18 +70,13 @@ pub struct ProductPane {
     providers: Option<Entity<providers::ProviderView>>,
     service: Option<Entity<SurfaceView>>,
     active: navigation::Page,
-    account_ui: account_view::AccountUi,
-    profile: Option<(profile::ProfileKey, Entity<profile::ProfileCard>)>,
     onboarding: Option<Entity<OnboardingView>>,
     onboarding_root: Option<Entity<crate::i18n::LocalizedRoot<OnboardingView>>>,
     notice: String,
     pro_notice: Option<ProNotice>,
     insights: Option<(String, Entity<insights::InsightsView>)>,
-    imports: Option<(Entity<local::imports_view::ImportsView>, Subscription)>,
+    imports: Option<Entity<local::imports_view::ImportsView>>,
     crm: Option<Entity<crm::CrmView>>,
-    /// The signed-in account's referral summary: loading, failed, or loaded.
-    referrals: Option<(Arc<str>, Option<ReferralState>)>,
-    referral_copied: bool,
     pro_notices: u64,
     last_pro_notice: Option<std::time::Instant>,
     _search_subscription: Subscription,
@@ -158,8 +151,6 @@ impl ProductPane {
             providers,
             service: None,
             active: navigation::page("app"),
-            account_ui: Default::default(),
-            profile: None,
             onboarding: None,
             onboarding_root: None,
             notice: String::new(),
@@ -167,8 +158,6 @@ impl ProductPane {
             insights: None,
             imports: None,
             crm: None,
-            referrals: None,
-            referral_copied: false,
             pro_notices: 0,
             last_pro_notice: None,
             _search_subscription: subscription,
@@ -205,9 +194,6 @@ impl ProductPane {
     }
 
     pub fn can_close(&mut self, cx: &mut Context<Self>) -> bool {
-        if let Some((_, card)) = &self.profile {
-            card.update(cx, |card, cx| card.flush(cx));
-        }
         if self
             .providers
             .as_ref()
@@ -242,11 +228,11 @@ impl ProductPane {
             ProductRoute::Settings => ("app", None),
             ProductRoute::Transcription => ("transcription", None),
             ProductRoute::Intelligence => ("intelligence", None),
-            ProductRoute::Account => ("account", None),
-            ProductRoute::Billing => ("billing", None),
-            ProductRoute::CloudSync => ("sync", Some(Surface::CloudSync)),
+            ProductRoute::Account | ProductRoute::Billing | ProductRoute::CloudSync => {
+                ("app", None)
+            }
             ProductRoute::Permissions => ("permissions", Some(Surface::Permissions)),
-            ProductRoute::Share(_) => ("account", Some(Surface::Sharing)),
+            ProductRoute::Share(_) => ("app", None),
             ProductRoute::Export(_) => ("app", Some(Surface::Exports)),
             ProductRoute::Import => ("imports", None),
             ProductRoute::Models => ("transcription", Some(Surface::Models)),
@@ -416,15 +402,11 @@ impl ProductPane {
             cx.notify();
             return;
         }
-        // Insights and referrals reload on each visit, as shipping's queries do.
+        // Local views reload on each visit.
         self.insights = None;
         self.imports = None;
         self.crm = None;
-        self.referrals = None;
-        self.referral_copied = false;
         let surface = match page.id {
-            "team" => Some(Surface::Teams),
-            "sync" => Some(Surface::CloudSync),
             "permissions" => Some(Surface::Permissions),
             "developers" => Some(Surface::Developers),
             "changelog" => {
@@ -439,12 +421,6 @@ impl ProductPane {
             }
             _ => None,
         };
-        if page.id == "referrals" && self.active.id != "referrals" {
-            crate::telemetry::track(
-                "referral_page_viewed",
-                &[("surface", serde_json::json!("desktop"))],
-            );
-        }
         self.active = page;
         self.show_surface(surface, cx);
     }
@@ -823,10 +799,24 @@ impl ProductPane {
             return div().child(view);
         }
         let surface = self.service.as_ref().map(|view| view.read(cx).surface);
-        if matches!(surface, None | Some(Surface::Teams | Surface::CloudSync))
-            && let Some(page) = self.account_page(colors, cx)
-        {
-            return page;
+        // Local imports and statistics used to share a dispatcher with account pages.
+        // Keep them available without restoring any online account surface.
+        if self.service.is_none() && self.active.id == "imports" {
+            if self.imports.is_none() {
+                let runtime = self.context.runtime.clone();
+                let view = cx.new(|cx| local::imports_view::ImportsView::new(runtime, cx));
+                self.imports = Some(view);
+            }
+            return div().children(self.imports.clone());
+        }
+        if self.service.is_none() && self.active.id == "insights" {
+            if self.insights.is_none() {
+                let runtime = self.context.runtime.clone();
+                let user = "00000000-0000-0000-0000-000000000000".to_owned();
+                let view = cx.new(|cx| insights::InsightsView::new(runtime, user.clone(), cx));
+                self.insights = Some((user, view));
+            }
+            return div().children(self.insights.as_ref().map(|(_, view)| view.clone()));
         }
         let title = crate::i18n::t_resolved(
             self.service
@@ -919,7 +909,6 @@ impl Render for ProductPane {
         );
         let sidebar = self.sidebar(&colors, window, cx);
         let page = self.page(&colors, cx);
-        let dialog = self.sign_out_dialog(&colors, cx);
         let toast = self.pro_toast(window, &colors, cx);
         div()
             .relative()
@@ -957,7 +946,6 @@ impl Render for ProductPane {
                             .child(page),
                     ),
             )
-            .children(dialog)
             .children(toast)
     }
 }

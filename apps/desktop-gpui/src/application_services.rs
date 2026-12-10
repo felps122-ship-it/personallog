@@ -4,7 +4,6 @@ use std::{
 };
 
 use anlg_calendar::CalendarProviderType;
-use anlg_desktop_identity::{Channel, Locations, auth::AuthPaths};
 use desktop_runtime::{CancellationToken, Result, RuntimeHandle, ServiceError};
 use futures::{
     SinkExt,
@@ -21,11 +20,7 @@ use crate::{
     },
     platform::permissions::NativePermissions,
     product::{
-        cloud::{
-            ChannelStore, CloudConfig, CloudServices, SecretNames,
-            auth::{KeyringStore, SecureStore, SessionStore, ShippingSession},
-            host::NativeHost,
-        },
+        cloud::{CloudServices, host::NativeHost},
         local::{
             HostEffects, LocalServices,
             calendar::{AccessToken, CalendarAuth, CalendarService},
@@ -210,49 +205,21 @@ impl NativeServices {
         runtime: RuntimeHandle,
         storage: Storage,
         effects: Arc<Effects>,
-        host: Arc<NativeHost>,
+        _host: Arc<NativeHost>,
     ) -> Result<Self> {
         let api = std::env::var("VITE_API_URL").unwrap_or_else(|_| "https://api.anarlog.so".into());
         anlg_host::set_first_party_api(&api);
-        let cloud_config = config(&runtime, &storage, &api).await;
         let shipping_store = storage.shipping_store();
         let profile = storage.root;
-        // A channel run uses the shipping channel's secure store and names, so the secrets the
-        // shipping app saved, the recovery key among them, are found in place.
-        let (identifier, store): (&str, Arc<dyn SecureStore>) = match storage.channel {
-            Some(channel) => (
-                channel.identifier(),
-                Arc::new(ChannelStore::keyring(channel.identifier())),
+        let identifier = storage
+            .channel
+            .map_or(SANDBOX_IDENTIFIER, |channel| channel.identifier());
+        // Local libraries never restore an account or start replication/attachment backup.
+        let cloud = CloudConnection {
+            service: None,
+            error: failure(
+                "Online accounts and cloud storage are unavailable in this local edition",
             ),
-            None => (
-                SANDBOX_IDENTIFIER,
-                Arc::new(KeyringStore::new("com.anarlog.gpui.sandbox.secure-store")),
-            ),
-        };
-        let cloud = match cloud_config.and_then(|config| {
-            let session = storage
-                .channel
-                .map(|channel| shipping_session(channel, &config));
-            Ok((config, session.transpose()?))
-        }) {
-            Ok((config, session)) => {
-                match CloudServices::with_session(runtime.clone(), config, store, session, host)
-                    .await
-                {
-                    Ok(service) => CloudConnection {
-                        service: Some(service),
-                        error: ServiceError::Closed,
-                    },
-                    Err(error) => CloudConnection {
-                        service: None,
-                        error,
-                    },
-                }
-            }
-            Err(error) => CloudConnection {
-                service: None,
-                error,
-            },
         };
         let resources = crate::platform::package::Resources::current();
         let executable = |name| {
@@ -413,101 +380,5 @@ impl NativeServices {
             cloud,
             providers,
         })
-    }
-}
-
-async fn config(runtime: &RuntimeHandle, storage: &Storage, api: &str) -> Result<CloudConfig> {
-    let supabase = std::env::var("VITE_SUPABASE_URL").or_else(|_| option_env!("VITE_SUPABASE_URL").map(str::to_owned).ok_or(std::env::VarError::NotPresent))
-        .map_err(|_| failure("Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY for native cloud sign-in, then restart"))?;
-    let anon_key = std::env::var("VITE_SUPABASE_ANON_KEY")
-        .or_else(|_| {
-            option_env!("VITE_SUPABASE_ANON_KEY")
-                .map(str::to_owned)
-                .ok_or(std::env::VarError::NotPresent)
-        })
-        .map_err(|_| {
-            failure("Set VITE_SUPABASE_ANON_KEY for native cloud sign-in, then restart")
-        })?;
-    let channel = storage.channel;
-    let profile = storage.root.clone();
-    let (fingerprint, device_name) = runtime
-        .service(move |_| async move {
-            tokio::task::spawn_blocking(move || {
-                let device_name = anlg_desktop_identity::device::device_name()
-                    .unwrap_or_else(|| "Anarlog native desktop".into());
-                // Shipping's machine-derived fingerprint keeps this device's sync slot. A
-                // sandbox profile is a separate device.
-                if channel.is_some() {
-                    return Ok((anlg_desktop_identity::device::fingerprint(), device_name));
-                }
-                let path = profile.join("device-id");
-                if path.exists() {
-                    let id = std::fs::read_to_string(path).map_err(failure)?;
-                    return Ok((id, device_name));
-                }
-                let id = uuid::Uuid::new_v4().to_string();
-                anlg_storage::fs::atomic_write(&path, &id).map_err(failure)?;
-                Ok((id, device_name))
-            })
-            .await
-            .map_err(failure)?
-        })?
-        .receive()
-        .await?;
-    Ok(CloudConfig {
-        supabase: supabase.parse().map_err(failure)?,
-        api: api.parse().map_err(failure)?,
-        web: std::env::var("VITE_WEB_APP_URL")
-            .unwrap_or_else(|_| "https://anarlog.so".into())
-            .parse()
-            .map_err(failure)?,
-        anon_key,
-        callback: sign_in_callback(channel).parse().map_err(failure)?,
-        secrets: match channel {
-            Some(_) => SecretNames::Channel,
-            None => SecretNames::Sandbox(format!("gpui-{fingerprint}")),
-        },
-        device_fingerprint: fingerprint,
-        device_name,
-    })
-}
-
-/// Shipping's web sign-in returns to `<scheme>://auth/callback`, with the scheme the app passes.
-fn sign_in_callback(channel: Option<Channel>) -> String {
-    let scheme = channel.map_or("anarlog-dev", |channel| channel.schemes()[0]);
-    format!("{scheme}://auth/callback")
-}
-
-/// A channel run keeps the sign-in where the shipping app does, so the update keeps the user
-/// signed in and a rollback to the Tauri app still finds the session.
-fn shipping_session(channel: Channel, config: &CloudConfig) -> Result<Arc<dyn SessionStore>> {
-    let locations = Locations::resolve(channel.identifier())
-        .ok_or_else(|| failure("The application data directory is unavailable"))?;
-    let store = anlg_desktop_identity::session::SessionStore::for_platform(
-        AuthPaths::new(&locations),
-        channel.identifier(),
-    );
-    Ok(Arc::new(ShippingSession::new(store, &config.supabase)))
-}
-
-#[cfg(test)]
-mod tests {
-    /// `crates/desktop-identity` pins the same values on the shipping toolchain; a
-    /// `DefaultHasher` change would make every user a new sync device.
-    #[test]
-    fn fingerprint_matches_the_shipping_toolchain() {
-        for (machine_uid, expected) in [
-            ("", "30406ea523c53def"),
-            ("00000000-0000-0000-0000-000000000000", "c104447f85eea341"),
-            ("6F8E2A0C-3B1D-4E5F-9A7B-1C2D3E4F5A6B", "5681594ddfa3a7"),
-            ("{6F8E2A0C-3B1D-4E5F-9A7B-1C2D3E4F5A6B}", "8136fff4c7357ff5"),
-            ("0123456789abcdef0123456789abcdef", "b7fc4b7cafcbcea0"),
-        ] {
-            assert_eq!(
-                anlg_desktop_identity::device::fingerprint_from(machine_uid),
-                expected,
-                "{machine_uid:?}"
-            );
-        }
     }
 }

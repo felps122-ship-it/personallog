@@ -51,35 +51,6 @@ pub const PAGES: &[Page] = &[
         false,
     ),
     page_entry(
-        "account",
-        "App",
-        "Account",
-        "product/UserIcon.svg",
-        &[
-            "Your info",
-            "Connected accounts",
-            "Manage sign-in methods",
-            "Sign out",
-        ],
-        false,
-    ),
-    page_entry(
-        "billing",
-        "App",
-        "Billing",
-        "product/CreditCardIcon.svg",
-        &["Your plan", "Manage billing", "Add payment method"],
-        false,
-    ),
-    page_entry(
-        "referrals",
-        "App",
-        "Invite friends",
-        "workspace/UsersIcon.svg",
-        &["Free months earned"],
-        false,
-    ),
-    page_entry(
         "insights",
         "App",
         "Insights",
@@ -88,27 +59,6 @@ pub const PAGES: &[Page] = &[
         false,
     ),
     // Shipping unlocks Teams once the account already belongs to a workspace.
-    page_entry(
-        "team",
-        "App",
-        "Teams",
-        "product/UserGroupIcon.svg",
-        &["Members", "Join automatically with a work email"],
-        true,
-    ),
-    page_entry(
-        "sync",
-        "App",
-        "Sync",
-        "product/RefreshIcon.svg",
-        &[
-            "Cloud sync",
-            "Devices",
-            "Sync now",
-            "Use recovery key instead",
-        ],
-        true,
-    ),
     page_entry(
         "appearance",
         "App",
@@ -135,7 +85,6 @@ pub const PAGES: &[Page] = &[
         &[
             "Disable all notifications",
             "Summary complete",
-            "Cloud sync complete",
             "Event notifications",
             "Recording status prompts",
             "Completion sound",
@@ -168,7 +117,7 @@ pub const PAGES: &[Page] = &[
             "Click here, then use your dictation shortcut.",
             "Last dictation",
         ],
-        true,
+        false,
     ),
     page_entry(
         "intelligence",
@@ -184,7 +133,7 @@ pub const PAGES: &[Page] = &[
         "Dictionary",
         "product/BookOpen01Icon.svg",
         &["Add names, jargon, or product terms to prefer"],
-        true,
+        false,
     ),
     page_entry(
         "meetings",
@@ -192,8 +141,6 @@ pub const PAGES: &[Page] = &[
         "Meetings",
         "product/Video01Icon.svg",
         &[
-            "Default sharing",
-            "Primary recording device",
             "Start when meeting begins",
             "Join scheduled meetings",
             "Stop when meeting ends",
@@ -258,23 +205,11 @@ pub const PAGES: &[Page] = &[
         false,
     ),
     page_entry(
-        "crm",
-        "Data",
-        "CRM",
-        "product/Building03Icon.svg",
-        &[],
-        false,
-    ),
-    page_entry(
         "privacy",
         "Advanced",
         "Privacy",
         "product/ShieldCheckIcon.svg",
-        &[
-            "Lock app",
-            "Share usage data",
-            "Send sanitized crash and error reports to help improve Anarlog.",
-        ],
+        &["Lock app"],
         false,
     ),
     page_entry(
@@ -290,15 +225,7 @@ pub const PAGES: &[Page] = &[
         "Advanced",
         "Developers",
         "product/CodeIcon.svg",
-        &[
-            "CLI & MCP",
-            "Anarlog CLI",
-            "MCP server",
-            "Agent skills",
-            "Cloud API & Connectors",
-            "Cloud API keys",
-            "Webhooks",
-        ],
+        &["CLI & MCP", "Anarlog CLI", "MCP server", "Agent skills"],
         false,
     ),
     page_entry(
@@ -390,10 +317,7 @@ mod tests {
     fn search_finds_pages_by_the_controls_they_contain() {
         assert_eq!(found("dock"), ["app"]);
         assert_eq!(found(" 24-HOUR "), ["appearance"]);
-        assert_eq!(
-            found("api key"),
-            ["transcription", "intelligence", "developers"]
-        );
+        assert_eq!(found("api key"), ["transcription", "intelligence"]);
         assert_eq!(found("advanced lock"), ["privacy"]);
         assert_eq!(
             found("microphone"),

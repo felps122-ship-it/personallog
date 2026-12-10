@@ -66,9 +66,9 @@ impl Provider {
 
     pub fn visible() -> &'static [Self] {
         if cfg!(target_os = "macos") {
-            &[Self::Apple, Self::Google, Self::Outlook]
+            &[Self::Apple]
         } else {
-            &[Self::Google, Self::Outlook]
+            &[]
         }
     }
 }

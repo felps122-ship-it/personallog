@@ -1075,14 +1075,6 @@ impl PreferencesView {
                         cx,
                     ))
                     .child(self.switch_row(
-                        "notification_cloudsync_complete",
-                        i18n::t_resolved("Cloud sync complete", cx),
-                        None,
-                        enabled,
-                        &colors,
-                        cx,
-                    ))
-                    .child(self.switch_row(
                         "notification_event",
                         i18n::t_resolved("Event notifications", cx),
                         None,
@@ -1598,46 +1590,13 @@ impl PreferencesView {
         let pro = super::account::is_pro(cx);
         let macos = cfg!(target_os = "macos");
         let windows = cfg!(target_os = "windows");
-        let share = self.text("default_meeting_share_access");
         let retention = self.text("audio_retention");
-        let only_me = i18n::t_resolved("Only me", cx);
         page(i18n::t_resolved("Meetings", cx), 32.)
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap_4()
-                    .child(setting_row(
-                        i18n::t_resolved("Default sharing", cx),
-                        None,
-                        true,
-                        self.dropdown_select(
-                            "default_meeting_share_access",
-                            vec![
-                                SelectOption::localized("me", only_me),
-                                SelectOption::localized(
-                                    "participants",
-                                    i18n::t_resolved("People in the meeting", cx),
-                                ),
-                                SelectOption::localized(
-                                    "workspace",
-                                    i18n::t_resolved("Everyone in the workspace", cx),
-                                ),
-                            ],
-                            &share,
-                            only_me,
-                            self.writable("default_meeting_share_access"),
-                            false,
-                            controls::CONTROL_WIDTH,
-                            |this, value, cx| {
-                                this.set("default_meeting_share_access", json!(value), cx)
-                            },
-                            window,
-                            cx,
-                        ),
-                        &colors,
-                    ))
-                    .child(self.primary_recording_device(window, cx))
                     .child(plan_gate(
                         pro,
                         div()
@@ -1993,128 +1952,41 @@ impl PreferencesView {
         .into_any_element()
     }
 
-    /// `PrimaryRecordingDeviceSelector`: Pro accounts can prefer this computer.
-    fn primary_recording_device(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let colors = theme(window);
-        let account = super::account::current(cx);
-        let pro = super::account::is_pro(cx);
-        let stored = self.text("primary_recording_device");
-        let recorder = account
-            .devices
-            .as_ref()
-            .and_then(|devices| devices.recorder.clone());
-        let mut options = vec![SelectOption::localized(
-            "ask",
-            i18n::t_resolved("Ask each meeting", cx),
-        )];
-        if let Some(recorder) = &recorder {
-            options.push(SelectOption::new(
-                recorder.fingerprint.to_string(),
-                recorder.name.to_string(),
-            ));
-        }
-        if !stored.is_empty() && recorder.is_none_or(|recorder| *recorder.fingerprint != *stored) {
-            options.push(SelectOption::localized(
-                stored.clone(),
-                i18n::t_resolved("Unavailable device", cx),
-            ));
-        }
-        let selected = if stored.is_empty() {
-            "ask".into()
-        } else {
-            stored
-        };
-        setting_row(
-            i18n::t_resolved("Primary recording device", cx),
-            if !account.signed_in() {
-                Some(i18n::t("Sign in to choose a primary recording device.", cx).into())
-            } else if !pro {
-                Some(i18n::t("Anarlog Pro coordinates recording across your devices.", cx).into())
-            } else {
-                None
-            },
-            true,
-            self.dropdown_select(
-                "primary_recording_device",
-                options,
-                &selected,
-                i18n::t_resolved("Choose a device", cx),
-                account.signed_in()
-                    && pro
-                    && account.devices.is_some()
-                    && self.writable("primary_recording_device"),
-                false,
-                controls::CONTROL_WIDTH,
-                |this, value, cx| {
-                    let value = if value == "ask" { String::new() } else { value };
-                    this.set("primary_recording_device", json!(value), cx)
-                },
-                window,
-                cx,
-            ),
-            &colors,
-        )
-        .into_any_element()
-    }
-
-    /// `settings/privacy/index.tsx`.
     pub(super) fn privacy(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let colors = theme(window);
         let lock_label = i18n::t_resolved("Lock app", cx);
         page(i18n::t_resolved("Privacy", cx), 32.)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_4()
-                    .child({
-                        let available = self.lock_available;
-                        let checked = self.flag("lock_app") && available;
-                        setting_row(
-                            lock_label,
-                            (!available).then_some(
-                                i18n::t(
-                                    "Device authentication is not available on this computer.",
-                                    cx,
-                                )
-                                .into(),
-                            ),
-                            false,
-                            controls::switch(
-                                "switch-lock_app",
-                                checked,
-                                available && !self.authenticating && self.writable("lock_app"),
-                                &colors,
-                                cx.listener(move |this, _, _, cx| this.toggle_lock(!checked, cx)),
-                            )
-                            .aria_label(lock_label.text),
-                            &colors,
+            .child(div().flex().flex_col().gap_4().child({
+                let available = self.lock_available;
+                let checked = self.flag("lock_app") && available;
+                setting_row(
+                    lock_label,
+                    (!available).then_some(
+                        i18n::t(
+                            "Device authentication is not available on this computer.",
+                            cx,
                         )
-                    })
-                    .child(self.switch_row(
-                        "telemetry_consent",
-                        i18n::t_resolved("Share usage data", cx),
-                        None,
-                        true,
+                        .into(),
+                    ),
+                    false,
+                    controls::switch(
+                        "switch-lock_app",
+                        checked,
+                        available && !self.authenticating && self.writable("lock_app"),
                         &colors,
-                        cx,
-                    ))
-                    .child(self.switch_row(
-                        "crash_reporting_consent",
-                        i18n::t_resolved("Share error reports", cx),
-                        None,
-                        true,
-                        &colors,
-                        cx,
-                    )),
-            )
+                        cx.listener(move |this, _, _, cx| this.toggle_lock(!checked, cx)),
+                    )
+                    .aria_label(lock_label.text),
+                    &colors,
+                )
+            }))
             .into_any_element()
     }
 
     /// `settings/dictation.tsx` and `dictation-shortcut.tsx`.
     pub(super) fn dictation(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let colors = theme(window);
-        let pro = super::account::is_pro(cx);
+        let pro = true;
         let assigned_shortcut = crate::dictation::DictationStatus::global(cx)
             .and_then(|status| status.read(cx).assigned_shortcut.clone());
         let keys = match assigned_shortcut.as_deref() {
@@ -2504,11 +2376,10 @@ impl PreferencesView {
     pub(super) fn dictionary(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let colors = theme(window);
         let terms = stored_terms(&self.text("personalization_dictionary_terms"));
-        let enabled =
-            super::account::is_pro(cx) && self.writable("personalization_dictionary_terms");
+        let enabled = self.writable("personalization_dictionary_terms");
         page(i18n::t_resolved("Dictionary", cx), 32.)
             .child(plan_gate(
-                super::account::is_pro(cx),
+                true,
                 div()
                     .flex()
                     .flex_col()
@@ -2752,8 +2623,7 @@ impl PreferencesView {
 
     pub(super) fn save_recording_shortcut(&mut self, shortcut: String, cx: &mut Context<Self>) {
         self.set_shortcut_capture(None, cx);
-        if super::account::is_pro(cx)
-            && self.flag("dictation_enabled")
+        if self.flag("dictation_enabled")
             && crate::recording_shortcut::hotkeys_conflict(
                 &shortcut,
                 &self.text("dictation_shortcut"),

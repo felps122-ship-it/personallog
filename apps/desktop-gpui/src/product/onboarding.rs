@@ -194,13 +194,7 @@ pub enum Step {
 
 /// `config.tsx`: only macOS asks for permissions up front.
 pub fn steps(macos: bool) -> &'static [Step] {
-    const MACOS: &[Step] = &[
-        Step::Permissions,
-        Step::Login,
-        Step::Calendar,
-        Step::Imports,
-        Step::Final,
-    ];
+    const MACOS: &[Step] = &[Step::Permissions, Step::Final];
     if macos { MACOS } else { &MACOS[1..] }
 }
 
@@ -657,16 +651,16 @@ mod tests {
     #[test]
     fn only_macos_asks_for_permissions_and_later_steps_stay_hidden() {
         assert_eq!(steps(true)[0], Step::Permissions);
-        assert_eq!(steps(false)[0], Step::Login);
-        assert_eq!(section(steps(false), Step::Permissions, Step::Login), None);
+        assert_eq!(steps(false)[0], Step::Final);
+        assert_eq!(section(steps(false), Step::Permissions, Step::Final), None);
         assert_eq!(next(steps(true), Step::Final), None);
         let steps = steps(true);
         assert_eq!(
-            section(steps, Step::Permissions, Step::Calendar),
+            section(steps, Step::Permissions, Step::Final),
             Some(Section::Completed)
         );
         assert_eq!(
-            section(steps, Step::Final, Step::Calendar),
+            section(steps, Step::Final, Step::Permissions),
             Some(Section::Upcoming)
         );
     }

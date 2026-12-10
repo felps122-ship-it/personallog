@@ -60,7 +60,7 @@ use crate::{
         account,
         cloud::shared_view::parse_attachments,
         sharing::{
-            self, SharePopover, SharePopoverEvent, SharingCloud,
+            self, SharingCloud,
             attachments::{
                 SessionShareAttachment, add_shared_attachment_ids,
                 match_shared_attachments_to_local,
@@ -220,6 +220,10 @@ pub struct NoteView {
     return_focus: Option<FocusHandle>,
     details: Details,
     view: Option<NoteTab>,
+    action_page: Option<&'static str>,
+    variant_name: Entity<TextInput>,
+    quick_models: Option<Entity<crate::product::providers::ProviderView>>,
+    variant_views: HashMap<Arc<str>, Entity<TranscriptView>>,
     /// Every summary editor opened for the shown note, kept until another note shows.
     summary_editors: HashMap<DocumentId, SummaryEditor>,
     /// Active read-only lock owners applied to the title and summary editors (and inherited by
@@ -228,7 +232,6 @@ pub struct NoteView {
     transcript: Option<Entity<TranscriptView>>,
     details_task: Option<Task<()>>,
     compact_folder: bool,
-    share: Option<(SessionId, Entity<SharePopover>, Subscription)>,
     share_comments: Option<(SessionId, String, Entity<CommentsController>, Subscription)>,
     published_share_summary_id: Option<DocumentId>,
     published_share_key: Option<(String, u64)>,
@@ -327,6 +330,7 @@ struct Details {
     memo: (String, String),
     event_ended: bool,
     has_transcript: bool,
+    variants: Vec<(Arc<str>, String)>,
     summaries: Vec<DocumentSnapshot>,
     /// Each visible summary's stored title and template, for its tab.
     summary_meta: HashMap<Arc<str>, (Arc<str>, Arc<str>)>,
@@ -344,6 +348,7 @@ enum NoteTab {
     Summary(Arc<str>),
     Memos,
     Transcript,
+    TranscriptVariant(Arc<str>),
 }
 
 fn value_has_non_empty_text(node: &Value) -> bool {
@@ -535,6 +540,10 @@ enum MenuAction {
     VersionHistory,
     Listen,
     Retranscribe,
+    TranscriptionOptions,
+    AddTranscript,
+    Models,
+    Back,
     UploadAudio,
     UploadTranscript,
     ShowAudio,
@@ -857,12 +866,15 @@ impl NoteView {
             return_focus: None,
             details: Details::default(),
             view: None,
+            action_page: None,
+            variant_name: cx.new(|cx| TextInput::new("Transcript name", cx)),
+            quick_models: None,
+            variant_views: HashMap::new(),
             summary_editors: HashMap::new(),
             summary_locks: EditorReadOnlyLocks::empty(),
             transcript: None,
             details_task: None,
             compact_folder: false,
-            share: None,
             share_comments: None,
             published_share_summary_id: None,
             published_share_key: None,
@@ -911,29 +923,6 @@ impl NoteView {
 
     pub fn set_sidebar_expanded(&mut self, expanded: bool) {
         self.sidebar_expanded = expanded;
-    }
-
-    /// Shipping's `SessionShareButton` toggles its popover under the button.
-    fn toggle_share(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(session) = self.current.as_ref().map(|s| s.summary.id.clone()) else {
-            return;
-        };
-        if self.share.take().is_some() {
-            cx.notify();
-            return;
-        }
-        let runtime = self.runtime.clone();
-        let popover = cx.new(|cx| SharePopover::new(session.clone(), runtime, window, cx));
-        let subscription = cx.subscribe(&popover, |this, _, event, cx| {
-            this.share = None;
-            if let SharePopoverEvent::Open(route) = event {
-                cx.emit(WorkspaceEvent::Product(route.clone()));
-            }
-            this.load_active_share(cx);
-            cx.notify();
-        });
-        self.share = Some((session, popover, subscription));
-        cx.notify();
     }
 
     fn toggle_comments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1364,6 +1353,10 @@ impl NoteView {
                     let audio = this.audio.clone();
                     transcript.update(cx, |transcript, cx| transcript.set_audio(audio, cx));
                 }
+                for view in this.variant_views.values() {
+                    let audio = this.audio.clone();
+                    view.update(cx, |view, cx| view.set_audio(audio, cx));
+                }
                 cx.notify();
             });
         })
@@ -1463,11 +1456,14 @@ impl NoteView {
         self.meeting_info = None;
         self.export = None;
         self.tab_menu = None;
+        self.action_page = None;
+        self.quick_models = None;
         self.details = Details::default();
         self.details_task = None;
         self.view = None;
         self.summary_editors.clear();
         self.transcript = None;
+        self.variant_views.clear();
         self.transcript_events.clear();
         self.transcript_state = (false, false);
         self.audio = None;
@@ -1696,6 +1692,7 @@ impl NoteView {
         self.details_task = None;
         let reply = self.runtime.watch_query(
             "SELECT s.folder_path, s.event_json,
+               (SELECT json_group_array(json_object('id', v.id, 'title', v.title)) FROM (SELECT id, title FROM local_transcript_variants WHERE session_id = s.id AND deleted_at IS NULL ORDER BY created_at, id) v) AS transcript_variants,
                EXISTS (SELECT 1 FROM transcripts t WHERE t.session_id = s.id AND t.deleted_at IS NULL
                  AND CASE WHEN json_valid(t.words_json) THEN json_array_length(t.words_json) ELSE 0 END > 0
                ) AS has_transcript,
@@ -1796,7 +1793,20 @@ impl NoteView {
             .and_then(|memo| serde_json::from_str::<Value>(memo).ok())
             .unwrap_or_default();
         let folder_path: Arc<str> = row["folder_path"].as_str().unwrap_or_default().into();
+        let variants = row["transcript_variants"]
+            .as_str()
+            .and_then(|s| serde_json::from_str::<Vec<Value>>(s).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|v| {
+                Some((
+                    Arc::<str>::from(v["id"].as_str()?),
+                    v["title"].as_str()?.to_owned(),
+                ))
+            })
+            .collect();
         self.details = Details {
+            variants,
             folder_icon: (!folder_path.is_empty()).then(|| {
                 row["folder_icon"]
                     .as_str()
@@ -1861,7 +1871,14 @@ impl NoteView {
             || !inactive
             || self.batch.is_some()
             || self.transcript_state.0;
-        note_tabs(&ids, transcript)
+        let mut tabs = note_tabs(&ids, transcript);
+        tabs.extend(
+            self.details
+                .variants
+                .iter()
+                .map(|(id, _)| NoteTab::TranscriptVariant(id.clone())),
+        );
+        tabs
     }
 
     pub fn session_id(&self) -> Option<&SessionId> {
@@ -2177,6 +2194,35 @@ impl NoteView {
     /// Shipping's `OverflowButton`, group by group. Other note actions add rows to their group.
     fn menu_items(&self, cx: &gpui::App) -> Vec<MenuItem> {
         use MenuAction::*;
+        if self.action_page == Some("transcription") {
+            let mut items = vec![
+                MenuItem::new(Back, "editor/RefreshIcon.svg", "Back"),
+                MenuItem::new(
+                    Retranscribe,
+                    "editor/RefreshIcon.svg",
+                    if matches!(self.view, Some(NoteTab::TranscriptVariant(_))) {
+                        "Replace selected transcript"
+                    } else {
+                        "Replace primary transcript"
+                    },
+                ),
+                MenuItem::new(
+                    AddTranscript,
+                    "editor/TranscriptAudioIcon.svg",
+                    "Add named transcript",
+                ),
+            ];
+            if self.mode != SessionMode::Inactive || matches!(self.batch, Some(Job::Running { .. }))
+            {
+                for item in items.iter_mut().skip(1) {
+                    item.disabled = true;
+                }
+            }
+            return items;
+        }
+        if self.action_page == Some("models") {
+            return vec![MenuItem::new(Back, "editor/RefreshIcon.svg", "Back")];
+        }
         let live = self.mode != SessionMode::Inactive;
         let (listen_icon, listen_label) = if live {
             (
@@ -2215,6 +2261,11 @@ impl NoteView {
             )
             .chain(self.recording_menu_items(cx))
             .collect(),
+            vec![MenuItem::new(
+                Models,
+                "editor/SparkleIcon.svg",
+                "Switch AI model",
+            )],
             vec![MenuItem::new(
                 Export,
                 "editor/FileDownloadIcon.svg",
@@ -2612,7 +2663,7 @@ impl NoteView {
         let mut items = Vec::new();
         if self.audio.is_some() && inactive {
             items.push(row(
-                MenuAction::Retranscribe,
+                MenuAction::TranscriptionOptions,
                 "editor/RefreshIcon.svg",
                 crate::i18n::t("Re-transcribe", cx),
             ));
@@ -2625,12 +2676,12 @@ impl NoteView {
             items.push(row(
                 MenuAction::UploadAudio,
                 "editor/AudioWaveformIcon.svg",
-                crate::i18n::t("Upload audio", cx),
+                "Import local audio",
             ));
             items.push(row(
                 MenuAction::UploadTranscript,
                 "editor/FileTextIcon.svg",
-                crate::i18n::t("Upload transcript", cx),
+                "Import local transcript",
             ));
         }
         if self.audio.is_some() {
@@ -2654,6 +2705,7 @@ impl NoteView {
         match current_tab(self.view.as_ref(), self.mode == SessionMode::Active, &tabs) {
             NoteTab::Summary(_) => self.editable_summary_shown(),
             NoteTab::Transcript => self.details.has_transcript,
+            NoteTab::TranscriptVariant(_) => true,
             NoteTab::Memos => self
                 .memo_editor()
                 .is_some_and(|editor| !editor.read(cx).is_pristine()),
@@ -2680,6 +2732,8 @@ impl NoteView {
 
     fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = false;
+        self.action_page = None;
+        self.quick_models = None;
         // Participants edited in Meeting info decide whether a brief is offered.
         if self.meeting_info.take().is_some() {
             self.load_brief(cx);
@@ -2695,6 +2749,37 @@ impl NoteView {
     fn choose_menu(&mut self, action: MenuAction, window: &mut Window, cx: &mut Context<Self>) {
         // Meeting info opens its submenu, and Always on Top toggles in place, like shipping.
         match action {
+            MenuAction::Back => {
+                self.action_page = None;
+                self.quick_models = None;
+                self.menu_index = None;
+                cx.notify();
+                return;
+            }
+            MenuAction::TranscriptionOptions => {
+                self.action_page = Some("transcription");
+                let name = format!("Transcript {}", self.details.variants.len() + 2);
+                self.variant_name
+                    .update(cx, |input, cx| input.set_text(name, cx));
+                self.menu_index = None;
+                cx.notify();
+                return;
+            }
+            MenuAction::Models => {
+                if let Some(services) = cx
+                    .try_global::<crate::meeting::config::ProviderServices>()
+                    .cloned()
+                {
+                    self.quick_models =
+                        Some(cx.new(|cx| {
+                            crate::product::providers::ProviderView::quick(services, cx)
+                        }));
+                }
+                self.action_page = Some("models");
+                self.menu_index = None;
+                cx.notify();
+                return;
+            }
             MenuAction::MeetingInfo => return self.open_meeting_info(cx),
             MenuAction::AlwaysOnTop => return self.toggle_always_on_top(window, cx),
             _ => {}
@@ -2711,10 +2796,28 @@ impl NoteView {
         let id = session.summary.id.clone();
         match action {
             MenuAction::Listen => self.toggle_recording(cx),
-            MenuAction::Retranscribe => {
+            MenuAction::Retranscribe | MenuAction::AddTranscript => {
                 let runtime = self.runtime.clone();
-                Uploads::global(cx)
-                    .update(cx, |uploads, cx| uploads.retranscribe(&runtime, id, cx));
+                let variant = if action == MenuAction::AddTranscript {
+                    let name = self.variant_name.read(cx).buffer.text.trim().to_owned();
+                    if name.is_empty() {
+                        self.message = "Enter a transcript name.".into();
+                        cx.notify();
+                        return;
+                    }
+                    Some((uuid::Uuid::new_v4().to_string(), name))
+                } else if let Some(NoteTab::TranscriptVariant(variant)) = &self.view {
+                    self.details
+                        .variants
+                        .iter()
+                        .find(|(id, _)| id == variant)
+                        .map(|(id, title)| (id.to_string(), title.clone()))
+                } else {
+                    None
+                };
+                Uploads::global(cx).update(cx, |uploads, cx| {
+                    uploads.retranscribe_variant(&runtime, id, variant, cx)
+                });
             }
             MenuAction::UploadAudio => {
                 let runtime = self.runtime.clone();
@@ -2744,7 +2847,11 @@ impl NoteView {
                 }
             }
             MenuAction::Lock => super::note_lock::toggle_from_menu(id, cx),
-            MenuAction::MeetingInfo | MenuAction::AlwaysOnTop => {}
+            MenuAction::MeetingInfo
+            | MenuAction::AlwaysOnTop
+            | MenuAction::Models
+            | MenuAction::Back
+            | MenuAction::TranscriptionOptions => {}
         }
     }
 
@@ -2819,6 +2926,10 @@ impl NoteView {
                 .clone()
                 .and_then(|content| content.downcast::<EditorPane>().ok())
                 .map(|editor| (FindTarget::Editor(editor.downgrade()), true)),
+            NoteTab::TranscriptVariant(id) => self
+                .variant_views
+                .get(id)
+                .map(|view| (FindTarget::Transcript(view.downgrade()), false)),
             NoteTab::Transcript => self
                 .transcript
                 .as_ref()
@@ -3331,6 +3442,16 @@ impl NoteView {
                             .unwrap_or_default(),
                     ),
                     NoteTab::Memos => ("editor/TextAlignLeftIcon.svg", 14., memos_label.clone()),
+                    NoteTab::TranscriptVariant(id) => (
+                        "editor/TranscriptAudioIcon.svg",
+                        16.,
+                        self.details
+                            .variants
+                            .iter()
+                            .find(|(key, _)| key == id)
+                            .map(|(_, name)| SharedString::from(name.clone()))
+                            .unwrap_or_default(),
+                    ),
                     NoteTab::Transcript => (
                         "editor/TranscriptAudioIcon.svg",
                         16.,
@@ -3595,57 +3716,11 @@ impl NoteView {
     /// Shipping's `HeaderMeetingControl`: Record, Stop while live, Share once the meeting is
     /// over, and nothing while the transcript finalizes.
     fn meeting_control(&self, colors: Theme, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        (self.mode != SessionMode::Finalizing).then(|| self.meeting_button(colors, cx))
+        (self.mode != SessionMode::Finalizing && !self.meeting_over())
+            .then(|| self.meeting_button(colors, cx))
     }
 
     fn meeting_button(&self, colors: Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.meeting_over() {
-            let popover = self
-                .share
-                .as_ref()
-                .filter(|(session, ..)| {
-                    self.current.as_ref().map(|s| &s.summary.id) == Some(session)
-                })
-                .map(|(_, popover, _)| popover.clone());
-            let open = popover.is_some();
-            let tint = if open {
-                colors.foreground
-            } else {
-                colors.muted_foreground
-            };
-            let share = crate::i18n::t_resolved("Share", cx);
-            return div()
-                .relative()
-                .flex_shrink_0()
-                .child(
-                    div()
-                        .id("record-note")
-                        .a11y_button(share.text)
-                        .a11y_language(share.locale)
-                        .aria_expanded(open)
-                        .size(px(28.))
-                        .rounded(radius::FULL)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_color(tint)
-                        .when(open, |view| view.bg(colors.accent))
-                        .hover(|view| view.bg(colors.accent).text_color(colors.foreground))
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, window, cx| this.toggle_share(window, cx)))
-                        .group("note-share")
-                        .child(
-                            icon("editor/Share08Icon.svg", 16., tint)
-                                .group_hover("note-share", |style| {
-                                    style.text_color(colors.foreground)
-                                }),
-                        ),
-                )
-                .when_some(popover, |view, popover| {
-                    view.child(sharing::anchor(popover))
-                })
-                .into_any_element();
-        }
         let recording = self.mode == SessionMode::Active;
         let control = crate::i18n::t_resolved(
             if recording {
@@ -3888,7 +3963,11 @@ impl NoteView {
             .absolute()
             .top(px(39.))
             .right(px(8.))
-            .w(px(224.))
+            .w(px(if self.action_page == Some("models") {
+                380.
+            } else {
+                264.
+            }))
             .occlude()
             .p(px(2.))
             .rounded(radius::XL)
@@ -3934,6 +4013,10 @@ impl NoteView {
                     .border_color(colors.app_floating_border)
                     .bg(colors.app_floating_panel)
                     .text_color(colors.popover_foreground)
+                    .when(self.action_page == Some("transcription"), |view| {
+                        view.child(div().p_2().child(self.variant_name.clone()))
+                    })
+                    .when_some(self.quick_models.clone(), |view, models| view.child(models))
                     .children(items.into_iter().enumerate().flat_map(|(index, item)| {
                         let separator = item.separator_before.then(|| {
                             div()
@@ -4253,6 +4336,36 @@ impl Render for NoteView {
         let current = current_tab(self.view.as_ref(), self.mode == SessionMode::Active, &tabs);
         let body = match &current {
             NoteTab::Summary(id) if ready => self.summary_view(&id.clone(), window, cx),
+            NoteTab::TranscriptVariant(id) if ready => self.current.clone().map(|session| {
+                let transcript = if let Some(view) = self.variant_views.get(id) {
+                    view.clone()
+                } else {
+                    let runtime = self.runtime.clone();
+                    let audio = self.audio.clone();
+                    let variant = id.clone();
+                    let view = cx.new(|cx| {
+                        let mut view = TranscriptView::for_variant(
+                            runtime,
+                            session.summary.id.clone(),
+                            Some(variant),
+                            cx,
+                        );
+                        view.set_audio(audio, cx);
+                        view
+                    });
+                    self.variant_views.insert(id.clone(), view.clone());
+                    view
+                };
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .when_some(self.top_player(colors, cx), |view, player| {
+                        view.child(player)
+                    })
+                    .child(transcript)
+                    .into_any_element()
+            }),
             NoteTab::Transcript if ready => self.current.clone().map(|session| {
                 let runtime = self.runtime.clone();
                 let audio = self.audio.clone();
@@ -4315,17 +4428,21 @@ impl Render for NoteView {
         };
         // Shipping's `AudioDropTarget` wraps the memo and summary editors.
         let body = match (body, &self.current) {
-            (Some(content), Some(session)) if current != NoteTab::Transcript => Some(
-                upload::audio_drop_target(
-                    content,
-                    colors,
-                    self.runtime.clone(),
-                    session.summary.id.clone(),
-                    window,
-                    cx,
+            (Some(content), Some(session))
+                if !matches!(current, NoteTab::Transcript | NoteTab::TranscriptVariant(_)) =>
+            {
+                Some(
+                    upload::audio_drop_target(
+                        content,
+                        colors,
+                        self.runtime.clone(),
+                        session.summary.id.clone(),
+                        window,
+                        cx,
+                    )
+                    .into_any_element(),
                 )
-                .into_any_element(),
-            ),
+            }
             (body, _) => body,
         };
         let target = ready.then(|| self.find_target(&current)).flatten();

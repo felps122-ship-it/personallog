@@ -97,8 +97,8 @@ impl DictationStatus {
 pub struct DictationFailed(pub SharedString);
 
 /// Shipping's `DictationLifecycle` condition for listening to the shortcut.
-pub fn armed(pro: bool, enabled: bool, meeting: bool, capturing_shortcut: bool) -> bool {
-    pro && enabled && !meeting && !capturing_shortcut
+pub fn armed(enabled: bool, meeting: bool, capturing_shortcut: bool) -> bool {
+    enabled && !meeting && !capturing_shortcut
 }
 
 type AuthorizeMicrophone = Arc<dyn Fn() -> Result<()> + Send + Sync>;
@@ -200,7 +200,7 @@ enum BindingState {
 }
 
 /// Whether dictation is currently enabled for a Pro account, fenced by a monotonic epoch that
-/// increments whenever dictation is disabled or Pro expires so late completions from prior epochs
+/// increments whenever dictation is disabled or Dictation is disabled so late completions from prior epochs
 /// cannot write `last_transcript` or paste output.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DictationAccess {
@@ -553,7 +553,7 @@ impl Dictation {
             .is_some_and(|run| run.owner == owner && run.access_epoch == access_epoch)
     }
 
-    fn can_deliver_run(&self, owner: &str, access_epoch: u64, cx: &App) -> bool {
+    fn can_deliver_run(&self, owner: &str, access_epoch: u64, _cx: &App) -> bool {
         matches!(
             self.arming,
             ArmingState::Configured {
@@ -561,7 +561,6 @@ impl Dictation {
                 ..
             }
         ) && self.access.epoch() == Some(access_epoch)
-            && crate::product::account::is_pro(cx)
             && self.flag("dictation_enabled")
             && self.is_current_run(owner, access_epoch)
             && !self.controller.cancelled()
@@ -572,11 +571,10 @@ impl Dictation {
         if self.preferences.is_none() {
             return;
         }
-        let pro = crate::product::account::is_pro(cx);
         let enabled = self.flag("dictation_enabled");
         let meeting = LiveState::global(cx).is_some_and(|live| live.read(cx).current().is_some());
         let capturing = self.status.read(cx).capturing_shortcut;
-        if !(pro && enabled) && !self.status.read(cx).last_transcript.is_empty() {
+        if !enabled && !self.status.read(cx).last_transcript.is_empty() {
             self.update_status(cx, |status| {
                 status.last_transcript = SharedString::default()
             });
@@ -584,7 +582,7 @@ impl Dictation {
         self.controller
             .set_hands_free(self.flag("dictation_hands_free"));
 
-        if !(pro && enabled) {
+        if !enabled {
             self.access.disable();
             self.disarm(cx);
             return;
@@ -595,7 +593,7 @@ impl Dictation {
             shortcut: self.text("dictation_shortcut"),
             retry: self.retry,
         };
-        let suspended = !armed(pro, enabled, meeting, capturing);
+        let suspended = !armed(enabled, meeting, capturing);
         if matches!(self.arming, ArmingState::Disarmed) && suspended {
             return;
         }
@@ -1755,12 +1753,11 @@ mod tests {
     }
 
     #[test]
-    fn dictation_listens_only_for_enabled_pro_accounts_outside_meetings() {
-        assert!(armed(true, true, false, false));
-        assert!(!armed(false, true, false, false));
-        assert!(!armed(true, false, false, false));
-        assert!(!armed(true, true, true, false));
-        assert!(!armed(true, true, false, true));
+    fn dictation_listens_without_an_account_when_enabled_outside_meetings() {
+        assert!(armed(true, false, false));
+        assert!(!armed(false, false, false));
+        assert!(!armed(true, true, false));
+        assert!(!armed(true, false, true));
     }
 
     #[gpui::test]
@@ -2741,7 +2738,7 @@ mod tests {
             assert!(status.read(cx).last_transcript.is_empty());
         });
 
-        // 3. Disarm (Pro expiry) while Transcribing resets Controller and Status in lockstep.
+        // 3. Disarm (disable) while Transcribing resets Controller and Status in lockstep.
         dictation.update(cx, |this, cx| this.shortcut(ShortcutEvent::Pressed, cx));
         futures::executor::block_on(tx2_entered_rx).unwrap();
         cx.run_until_parked();
@@ -2749,8 +2746,11 @@ mod tests {
             assert_eq!(this.controller.phase(), Phase::Transcribing);
             assert_eq!(status.read(cx).phase, Phase::Transcribing);
         });
-        cx.update(|cx| {
-            crate::product::account::set(crate::product::account::Account::default(), cx)
+        dictation.update(cx, |this, cx| {
+            let mut prefs = (**this.preferences.as_ref().unwrap()).clone();
+            prefs.get_mut("dictation_enabled").unwrap().value = serde_json::json!(false);
+            this.preferences = Some(Arc::new(prefs));
+            this.sync(cx);
         });
         cx.run_until_parked();
         dictation.read_with(cx, |this, cx| {
@@ -2759,8 +2759,13 @@ mod tests {
             assert!(matches!(this.overlay, OverlayState::Closed));
         });
         let _ = tx2_release_tx.send("stale disarmed transcript".into());
-        cx.update(|cx| crate::product::account::set(pro_account(), cx));
-        settle_until(cx, "dictation did not re-arm after Pro restore", |cx| {
+        dictation.update(cx, |this, cx| {
+            let mut prefs = (**this.preferences.as_ref().unwrap()).clone();
+            prefs.get_mut("dictation_enabled").unwrap().value = serde_json::json!(true);
+            this.preferences = Some(Arc::new(prefs));
+            this.sync(cx);
+        });
+        settle_until(cx, "dictation did not re-arm after enable", |cx| {
             status.read_with(cx, |status, _| status.ready)
         });
         dictation.update(cx, |this, cx| this.shortcut(ShortcutEvent::Pressed, cx));
@@ -2778,7 +2783,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn late_finish_after_disable_or_pro_expiry_never_writes_last_transcript_or_inserts(
+    fn late_finish_after_disable_never_writes_last_transcript_or_inserts(
         cx: &mut gpui::TestAppContext,
     ) {
         use std::sync::{Mutex, atomic::AtomicBool};
@@ -2814,7 +2819,7 @@ mod tests {
 
         let inserted = Arc::new(Mutex::new(Vec::<String>::new()));
         let (finished_tx, finished_rx) = std::sync::mpsc::channel::<std::path::PathBuf>();
-        let next_transcript = Arc::new(Mutex::new("pro expired secret".to_owned()));
+        let next_transcript = Arc::new(Mutex::new("disabled secret".to_owned()));
         let transcribe_fn: TranscribeAudio = {
             let next_transcript = next_transcript.clone();
             Arc::new(move |_, _, _, path, _| {
@@ -2869,7 +2874,7 @@ mod tests {
             status.read_with(cx, |status, _| status.ready)
         });
 
-        // Case 1: Pro expires after the worker produces a non-empty transcript on Tokio but before
+        // Case 1: Dictation is disabled after the worker produces a non-empty transcript on Tokio but before
         // GPUI delivers it, exercising `can_deliver_run` rather than early cancellation.
         dictation.update(cx, |this, cx| this.shortcut(ShortcutEvent::Pressed, cx));
         settle_until(cx, "dictation did not reach Recording", |cx| {
@@ -2886,18 +2891,20 @@ mod tests {
             "finish worker must produce a non-empty transcript rather than early cancellation"
         );
         cx.update(|cx| {
-            crate::product::account::set(crate::product::account::Account::default(), cx);
-            dictation.update(cx, |this, cx| this.sync(cx));
+            dictation.update(cx, |this, cx| {
+                let mut prefs = (**this.preferences.as_ref().unwrap()).clone();
+                prefs.get_mut("dictation_enabled").unwrap().value = serde_json::json!(false);
+                this.preferences = Some(Arc::new(prefs));
+                this.sync(cx);
+            });
         });
         assert!(
             wav_path.exists(),
-            "GPUI delivery must still be pending after Pro expiry so can_deliver_run is exercised"
+            "GPUI delivery must still be pending after disable so can_deliver_run is exercised"
         );
-        settle_until(
-            cx,
-            "late finish did not discard wav after Pro expiry",
-            |_| !wav_path.exists(),
-        );
+        settle_until(cx, "late finish did not discard wav after disable", |_| {
+            !wav_path.exists()
+        });
         status.read_with(cx, |status, _| {
             assert!(status.last_transcript.is_empty());
             assert_eq!(status.phase, Phase::Idle);
@@ -2907,7 +2914,12 @@ mod tests {
         // Case 2: Dictation is disabled AND immediately re-enabled (advancing the epoch) before
         // GPUI delivers the prior epoch's finished non-empty transcript.
         *next_transcript.lock().unwrap() = "pre-disable secret".into();
-        cx.update(|cx| crate::product::account::set(pro_account(), cx));
+        dictation.update(cx, |this, cx| {
+            let mut prefs = (**this.preferences.as_ref().unwrap()).clone();
+            prefs.get_mut("dictation_enabled").unwrap().value = serde_json::json!(true);
+            this.preferences = Some(Arc::new(prefs));
+            this.sync(cx);
+        });
         settle_until(cx, "dictation did not re-arm", |cx| {
             status.read_with(cx, |status, _| status.ready)
         });

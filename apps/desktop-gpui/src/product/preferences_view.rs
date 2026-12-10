@@ -1389,8 +1389,7 @@ mod tests {
             assert_eq!(view.recording_shortcut_error, None);
         });
 
-        // Stale dictation_enabled on a non-Pro account does not block choosing the same key,
-        // while an active Pro dictation binding rejects the conflict.
+        // Enabled dictation reserves its shortcut even without an account.
         view.update(cx, |view, cx| {
             view.set("dictation_enabled", Value::Bool(true), cx);
             view.set(
@@ -1409,8 +1408,8 @@ mod tests {
             view.read_with(cx, |view, cx| !view.has_unsaved(cx))
         });
         view.read_with(cx, |view, _| {
-            assert_eq!(view.text("recording_shortcut"), "Control+Alt+Space");
-            assert_eq!(view.recording_shortcut_error, None);
+            assert_eq!(view.text("recording_shortcut"), "");
+            assert!(view.recording_shortcut_error.is_some());
         });
 
         view.update(cx, |view, cx| {
