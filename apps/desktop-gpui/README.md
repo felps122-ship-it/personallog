@@ -23,6 +23,30 @@ All note storage is local. Choosing a remote STT/LLM provider still sends the
 requested audio/text to that provider. Choose on-device engines or a local model
 endpoint to keep inference on this machine as well.
 
+### Windows local build
+
+The local edition targets **Windows 10/11 x64** with DirectX 11 graphics. In a
+Visual Studio developer PowerShell, with the C++ x64 build tools, Windows SDK,
+LLVM/libclang, CMake, Python 3 and Rust installed, run from the repository root:
+
+```powershell
+./apps/desktop-gpui/packaging/windows-local.ps1
+```
+
+This runs the Windows library tests and builds the release EXE. The output is
+`apps/desktop-gpui/target/local-windows/Personallog-windows-x64.zip`, with a SHA-256
+file. Extract the whole archive and open `Personallog.exe`; the package includes
+the Visual C++ runtime and any DLLs produced by the native build. Users do not
+need Rust or Python installed. The default local profile is
+`%USERPROFILE%\.anarlog-gpui-sandbox`; `--profile DIRECTORY` chooses another one.
+Local builds have no upstream release channel and never install Anarlog updates.
+
+The **Windows local edition** GitHub Actions workflow builds the same package
+without cloud credentials or signing keys, checks the packaged EXE and local
+database startup on Windows, and stores the ZIP as a run artifact for 14 days.
+These personal builds are unsigned; they are separate from upstream's signed
+release pipeline.
+
 This is an opt-in, standalone native package. The existing desktop app remains the
 shipping application and the behavior reference. The implementation comes from PR
 #7720 (`2fc8da4537`), ported to current `main` and to the pinned upstream GPUI

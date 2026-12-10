@@ -83,11 +83,11 @@ fn notify(title: &'static str, message: String, cx: &mut App) {
         .detach();
 }
 
-/// Shipping's feed for this build's channel and package (`platform/updater.rs`), in a channel
-/// run.
-fn updater(cx: &App) -> desktop_runtime::Result<Arc<NativeUpdater>> {
-    let channel_run = crate::shipping_store::ShippingStore::get(cx).is_some();
-    NativeUpdater::new(crate::platform::updater::config(channel_run)?).map(Arc::new)
+/// Upstream installers would replace this edition's local features.
+fn updater(_cx: &App) -> desktop_runtime::Result<Arc<NativeUpdater>> {
+    Err(ServiceError::Unsupported(
+        "Install a new Personallog build manually to update the local edition.".into(),
+    ))
 }
 
 /// Who asked to install: the tray's dialogs, the update toast, or automatic updates.

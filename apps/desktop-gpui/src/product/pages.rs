@@ -105,14 +105,6 @@ impl PreferencesView {
                         &colors,
                         cx,
                     ))
-                    .child(self.switch_row(
-                        "automatic_updates",
-                        i18n::t_resolved("Automatically install updates", cx),
-                        None,
-                        true,
-                        &colors,
-                        cx,
-                    ))
                     .when(macos, |view| {
                         view.child(self.switch_row(
                             "show_app_in_dock",

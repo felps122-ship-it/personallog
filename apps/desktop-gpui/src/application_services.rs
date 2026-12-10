@@ -389,4 +389,3 @@ async fn on_device_status(
         apple_foundation_unavailable,
     })
 }
-
