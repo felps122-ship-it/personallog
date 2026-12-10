@@ -42,7 +42,7 @@ jobs:
           prefix-key: personallog-windows-x64
           cache-on-failure: true
       - run: python -m unittest discover -s apps/desktop-gpui/packaging -p test_windows_local.py
-      - run: ./apps/desktop-gpui/packaging/windows-local.ps1
+      - run: ./apps/desktop-gpui/packaging/windows-local.ps1 -SkipTests
       - run: |
           $archive = 'apps/desktop-gpui/target/local-windows/Personallog-windows-x64.zip'
           Expand-Archive -LiteralPath $archive -DestinationPath "$env:RUNNER_TEMP/portable-smoke"
@@ -62,15 +62,15 @@ jobs:
           except sqlite3.Error:
               sys.exit(1)
           '@
-          $profile = "$env:RUNNER_TEMP/personallog-startup-smoke"
-          $process = Start-Process -FilePath $exe -ArgumentList @('--profile', $profile) -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP/personallog-stdout.log" -RedirectStandardError "$env:RUNNER_TEMP/personallog-stderr.log"
+          $smokeProfile = "$env:RUNNER_TEMP/personallog-startup-smoke"
+          $process = Start-Process -FilePath $exe -ArgumentList @('--profile', $smokeProfile) -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP/personallog-stdout.log" -RedirectStandardError "$env:RUNNER_TEMP/personallog-stderr.log"
           try {
             $opened = $false
             for ($i = 0; $i -lt 60; $i++) {
               $process.Refresh()
               if ($process.HasExited) { throw "Desktop startup exited with code $($process.ExitCode)." }
-              if ($process.MainWindowHandle -ne 0 -and (Test-Path "$profile/library.sqlite")) {
-                python -c $schemaProbe "$profile/library.sqlite"
+              if ($process.MainWindowHandle -ne 0 -and (Test-Path "$smokeProfile/library.sqlite")) {
+                python -c $schemaProbe "$smokeProfile/library.sqlite"
                 if ($LASTEXITCODE -eq 0) {
                   $opened = $true
                   Write-Output "Opened a native Windows window and migrated the local database, including transcript variants."
@@ -93,3 +93,13 @@ jobs:
             apps/desktop-gpui/target/local-windows/Personallog-windows-x64.zip.sha256
           if-no-files-found: error
           retention-days: 14
+      - working-directory: apps/desktop-gpui
+        env:
+          APP_VERSION: 0.1.0-local
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
+        run: |
+          if (Test-Path 'C:\Program Files\LLVM\bin\libclang.dll') {
+            $env:LIBCLANG_PATH = 'C:\Program Files\LLVM\bin'
+          }
+          cargo test --locked --lib --target x86_64-pc-windows-msvc
