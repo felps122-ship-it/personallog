@@ -40,6 +40,7 @@ jobs:
         with:
           workspaces: apps/desktop-gpui
           prefix-key: personallog-windows-x64
+          cache-on-failure: true
       - run: python -m unittest discover -s apps/desktop-gpui/packaging -p test_windows_local.py
       - run: ./apps/desktop-gpui/packaging/windows-local.ps1
       - run: |

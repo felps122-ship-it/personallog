@@ -36,7 +36,6 @@ pub const PAGES: &[Page] = &[
         "product/Settings02Icon.svg",
         &[
             "Start Anarlog at login",
-            "Automatically install updates",
             "Show app in Dock",
             "Show tray icon",
             "Language & Region",
@@ -58,7 +57,6 @@ pub const PAGES: &[Page] = &[
         &["Hours transcribed", "Daily conversations"],
         false,
     ),
-    // Shipping unlocks Teams once the account already belongs to a workspace.
     page_entry(
         "appearance",
         "App",

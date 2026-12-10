@@ -331,25 +331,25 @@ mod tests {
         let recent = [SessionId("a".into())];
         assert_eq!(
             outline(&rows(&library(), &recent, "SYNC")),
-            [
-                "Go to",
-                "page:sync",
-                "gap",
-                "--Recent",
-                "Weekly product sync"
-            ]
+            ["Recent", "Weekly product sync"]
+        );
+        assert!(rows(&library(), &recent, " sync ").is_empty());
+        let notes = [note("a", "General discussion")];
+        assert_eq!(
+            outline(&rows(&notes, &recent, "GENERAL")),
+            ["Go to", "page:app", "gap", "--Recent", "General discussion"]
         );
         // Pages match the trimmed query; notes match it untrimmed, like shipping.
         assert_eq!(
-            outline(&rows(&library(), &recent, " sync ")),
-            ["Go to", "page:sync"]
+            outline(&rows(&notes, &recent, " general ")),
+            ["Go to", "page:app"]
         );
         assert_eq!(
             outline(&rows(&library(), &recent, "roadmap")),
             ["All Notes", "Shared roadmap"]
         );
         let settings = rows(&library(), &[], "settings");
-        assert_eq!(settings.iter().filter(|row| row.selectable()).count(), 21);
+        assert_eq!(settings.iter().filter(|row| row.selectable()).count(), 15);
         assert_eq!(
             settings[1].destination(),
             Some((Route::Settings("app".into()), true))
